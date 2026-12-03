@@ -577,12 +577,12 @@ fn motion_frames(strength: f32, dt: f32, moved: f32, turned: f32) -> f32 {
 
 /// The camera of the last frame, per graded camera: its clip-from-world, place and turn.
 #[derive(Default)]
-struct LastViews(HashMap<Entity, (Mat4, Vec3, Quat)>);
+pub(crate) struct LastViews(HashMap<Entity, (Mat4, Vec3, Quat)>);
 
 /// After the camera has moved for this frame: the reprojection from this frame's clip
 /// space to the last frame's and the exposure in frames (`motion_frames`) on each graded
 /// camera.
-fn update_motion(time: Res<Time>, mut last: Local<LastViews>, mut cams: Query<(Entity, &Camera, &GlobalTransform, &mut ImageSpaceGrade)>) {
+pub(crate) fn update_motion(time: Res<Time>, mut last: Local<LastViews>, mut cams: Query<(Entity, &Camera, &GlobalTransform, &mut ImageSpaceGrade)>) {
     let dt = time.delta_secs();
     for (entity, camera, transform, mut grade) in &mut cams {
         let (_, rot, pos) = transform.to_scale_rotation_translation();

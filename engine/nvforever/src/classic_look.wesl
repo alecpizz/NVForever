@@ -1,0 +1,74 @@
+// The classic look (classic_look.rs): pixel blocks, colour banding, a retro grade and a 4:3
+// frame on the finished picture, after the image-space grade. Display (sRGB) values are
+// worked on; light over 1 (HDR output, hdr.rs) is kept apart and added back unchanged.
+// Engineering choices, not the original game's.
+
+import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+
+struct Classic {
+    // x: block size in pixels (< 2: none), y: levels per channel (< 2: none),
+    // z: grade (0 none, 1 sepia, 2 muted), w: aspect kept (0: the whole screen).
+    params: vec4<f32>,
+}
+
+@group(0) @binding(0) var screen: texture_2d<f32>;
+@group(0) @binding(1) var screen_sampler: sampler;
+@group(0) @binding(2) var<uniform> classic: Classic;
+
+// The grade [design, by eye against the reference footage]: how much colour is kept, the
+// sepia tint (multiplied into the colour, about neutral at mid grey), the black point and
+// how far towards a smooth S-curve the contrast goes.
+const SEPIA_KEEP: f32 = 0.30;
+const MUTED_KEEP: f32 = 0.45;
+const SEPIA_TINT: vec3<f32> = vec3<f32>(1.10, 0.98, 0.80);
+const BLACK_POINT: f32 = 0.045;
+const S_CURVE: f32 = 0.45;
+
+fn to_srgb(c: vec3<f32>) -> vec3<f32> {
+    return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
+}
+
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, c <= vec3(0.04045));
+}
+
+@fragment
+fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let dims = vec2<f32>(textureDimensions(screen));
+    let p = floor(in.position.xy);
+    let k = classic.params;
+    // The 4:3 frame: black outside the kept width, centred.
+    if k.w > 0.0 {
+        let keep = min(k.w / (dims.x / dims.y), 1.0) * dims.x;
+        let left = floor(0.5 * (dims.x - keep));
+        if p.x < left || p.x >= left + keep {
+            return vec4(0.0, 0.0, 0.0, 1.0);
+        }
+    }
+    // Pixel blocks counted from the screen's centre, each the colour of its centre pixel.
+    var q = p;
+    if k.x >= 2.0 {
+        let centre = floor(0.5 * dims);
+        q = floor((p - centre) / k.x) * k.x + floor(0.5 * k.x) + centre;
+        q = clamp(q, vec2(0.0), dims - 1.0);
+    }
+    let src = textureLoad(screen, vec2<i32>(q), 0);
+    let lin = max(src.rgb, vec3(0.0));
+    let excess = max(lin - vec3(1.0), vec3(0.0));
+    var c = to_srgb(min(lin, vec3(1.0)));
+    if k.z > 0.5 {
+        let lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        let sepia = k.z < 1.5;
+        c = mix(vec3(lum), c, select(MUTED_KEEP, SEPIA_KEEP, sepia));
+        if sepia {
+            c = c * SEPIA_TINT;
+        }
+        c = clamp((c - vec3(BLACK_POINT)) / (1.0 - BLACK_POINT), vec3(0.0), vec3(1.0));
+        c = mix(c, c * c * (3.0 - 2.0 * c), S_CURVE);
+    }
+    if k.y >= 2.0 {
+        let n = k.y - 1.0;
+        c = floor(c * n + 0.5) / n;
+    }
+    return vec4(to_linear(clamp(c, vec3(0.0), vec3(1.0))) + excess, src.a);
+}

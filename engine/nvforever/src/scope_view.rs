@@ -202,7 +202,7 @@ fn is_lens_veil(name: &str, mode: AlphaMode) -> bool {
 /// Active off-screen scope overlay image handles extracted to the render world for
 /// [`scope_composite_pass`] [design, #3225].
 #[derive(Resource, Default, Clone, PartialEq, Eq)]
-struct ScopeCompositeTargets {
+pub(crate) struct ScopeCompositeTargets {
     over: Option<AssetId<Image>>,
     multiply: Option<AssetId<Image>>,
     add: Option<AssetId<Image>>,
@@ -382,7 +382,7 @@ struct PictureCamera {
 
 /// Render-world pipelines and 1×1 identity fallback views for [`scope_composite_pass`].
 #[derive(Resource)]
-struct ScopeCompositePipelines {
+pub(crate) struct ScopeCompositePipelines {
     layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     white: TextureView,
@@ -393,7 +393,7 @@ struct ScopeCompositePipelines {
 
 /// Pipeline specialized for the main camera's target format.
 #[derive(Component)]
-struct ScopeCompositePipelineId(CachedRenderPipelineId, TextureFormat);
+pub(crate) struct ScopeCompositePipelineId(CachedRenderPipelineId, TextureFormat);
 
 fn fallback_1x1(device: &RenderDevice, queue: &RenderQueue, label: &'static str, rgba: [u8; 4]) -> TextureView {
     let texture = device.create_texture_with_data(
@@ -455,7 +455,7 @@ fn prepare_scope_composite(
     }
 }
 
-fn scope_composite_pass(
+pub(crate) fn scope_composite_pass(
     view: ViewQuery<(&ViewTarget, &ScopeCompositePipelineId)>,
     targets: Res<ScopeCompositeTargets>,
     gpu_images: Res<RenderAssets<GpuImage>>,

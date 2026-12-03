@@ -1528,6 +1528,67 @@ below cover them all.
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
+## Graphics › Classic Look
+
+### `retro-pixels`: Pixelation
+
+- On the page: Draws the picture in square blocks, like an old game at a low resolution. Not
+  in the original.
+- In full: Off, Small, Medium or Large: blocks of 2, 3 or 4 pixels on a 1080-line screen,
+  scaled with the screen's height, each the colour of its centre pixel, counted from the
+  screen's centre. Drawn after the grade and the 3D scope's picture.
+- Command-line switches: none
+- Registered in `engine/nvforever/src/classic_look.rs` (fork experiment)
+
+### `retro-colours`: Colour banding
+
+- On the page: Holds each colour to fewer steps, so smooth skies and shadows show bands. Not
+  in the original.
+- In full: Off, Subtle (24 steps a channel) or Strong (12), on the display values after the
+  grade; light above white on an HDR screen is kept as it is.
+- Command-line switches: none
+- Registered in `engine/nvforever/src/classic_look.rs` (fork experiment)
+
+### `retro-grade`: Retro grade
+
+- On the page: Sepia: most colour out, a warm brown tint and deep blacks. Muted: the same
+  without the tint. Not in the original.
+- In full: Off, Sepia or Muted, on top of the image space's own grade: Sepia keeps 30 % of the
+  colour and tints it brown, Muted keeps 45 % untinted; both lower the black point a little
+  and steepen the contrast along a soft S-curve.
+- Command-line switches: none
+- Registered in `engine/nvforever/src/classic_look.rs` (fork experiment)
+
+### `retro-aspect`: 4:3 picture
+
+- On the page: Black bars at the sides of a wide screen, for the shape of an old monitor. The
+  HUD stays at the screen's edges.
+- In full: Off or On: the picture keeps a centred 4:3 area and the rest is black. The view is
+  not narrowed (the field of view is the same vertically); only the sides are covered. The HUD
+  and menus are drawn over the whole window as before.
+- Command-line switches: none
+- Registered in `engine/nvforever/src/classic_look.rs` (fork experiment)
+
+### `camera-motion-blur`: Camera motion blur
+
+- On the page: Smears the world as the view turns and moves; your arms and weapon stay sharp.
+  Not in the original.
+- In full: Off, Low, Medium or High: the image space's motion blur held at least at strength
+  0.25, 0.5 or 1 (1 smears what moved over the last thirtieth of a second), above what the
+  image space modifiers ask. Off in photo mode.
+- Command-line switches: none
+- Registered in `engine/nvforever/src/classic_look.rs` (fork experiment)
+
+### `shot-blur`: Shot blur
+
+- On the page: Each of your shots blurs the picture out from the centre for a moment, with a
+  slight flash. Not in the original.
+- In full: Off, Light or Heavy: at each shot of the player's, a radial blur of strength 2.5 or
+  5 from the screen's centre (nothing near the centre), fading over 0.22 s, and the picture up
+  to 5 or 10 % brighter at the start.
+- Command-line switches: none
+- Registered in `engine/nvforever/src/classic_look.rs` (fork experiment)
+
 ## Graphics › Water
 
 ### `water-reflections`: Screen-space reflections

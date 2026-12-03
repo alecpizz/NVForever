@@ -4304,7 +4304,8 @@ mod benchmark_tests {
     use nvf_play::settings::{Settings, SettingsFile};
 
     /// The rows its plugin registers in every run, a benchmark's too (tone_presets.rs).
-    const BY_PLUGIN: [&str; 1] = ["tonemap-preset"];
+    /// The classic look's rows too (classic_look.rs).
+    const BY_PLUGIN: [&str; 7] = ["tonemap-preset", "retro-pixels", "retro-colours", "retro-grade", "retro-aspect", "camera-motion-blur", "shot-blur"];
 
     /// An app with the resources the explorer has when a benchmark registers its rows, and the
     /// rows registered.
