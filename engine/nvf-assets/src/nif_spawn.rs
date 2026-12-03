@@ -3748,6 +3748,8 @@ mod tests {
     }
 }
 
+pub mod pipeline_seed;
+
 #[cfg(test)]
 #[path = "../tests/made_nif/mod.rs"]
 mod made_nif;

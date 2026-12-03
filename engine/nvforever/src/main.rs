@@ -161,6 +161,7 @@ mod pilot;
 mod pipeline_gate;
 mod pipeline_disk_cache;
 mod pipeline_prewarm;
+mod pipeline_seed;
 mod lockpick_view;
 mod roulette_view;
 mod blackjack_view;
@@ -2574,6 +2575,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .add_plugins(pipeline_gate::PipelineGatePlugin)
             // Meshes drawn unculled under the loading screen (pipeline_prewarm.rs).
             .add_plugins(pipeline_prewarm::PipelinePrewarmPlugin)
+            .add_plugins(pipeline_seed::PipelineSeedPlugin)
             .add_systems(Update, world::loading_gate.after(world::stream))
             .configure_sets(Update, nvf_play::PlaySet::Physics.before(world::stream));
         // Animation groups scripts play on objects (object_anims.rs).
