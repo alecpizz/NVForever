@@ -1542,10 +1542,12 @@ below cover them all.
 
 ### `retro-colours`: Colour banding
 
-- On the page: Holds each colour to fewer steps, so smooth skies and shadows show bands. Not
-  in the original.
-- In full: Off, Subtle (24 steps a channel) or Strong (12), on the display values after the
-  grade; light above white on an HDR screen is kept as it is.
+- On the page: Holds the picture's lightness to fewer steps, so smooth skies and shadows show
+  bands. Not in the original.
+- In full: Off, Subtle (24 steps) or Strong (12), on the lightness of the display values after
+  the grade, each pixel's colour scaled with its lightness so its hue stays (banding each
+  channel apart tinted dark greys green and purple); light above white on an HDR screen is
+  kept as it is.
 - Command-line switches: none
 - Registered in `engine/nvforever/src/classic_look.rs` (fork experiment)
 
@@ -1586,6 +1588,16 @@ below cover them all.
 - In full: Off, Light or Heavy: at each shot of the player's, a radial blur of strength 2.5 or
   5 from the screen's centre (nothing near the centre), fading over 0.22 s, and the picture up
   to 5 or 10 % brighter at the start.
+- Command-line switches: none
+- Registered in `engine/nvforever/src/classic_look.rs` (fork experiment)
+
+### `retro-sky`: Sky colour
+
+- On the page: Turns the blue out of the sky, the clouds and the distant haze toward a dusty
+  brown-grey, like polluted air. Not in the original.
+- In full: Off, Dusty or Polluted: the weather's sky-upper, sky-lower, horizon, fog and cloud
+  colours lean 55 % or 90 % of the way to a brown-grey of their own lightness, so the fog
+  over far land follows. Sunlight, ambient light and the sun keep the weather's colours.
 - Command-line switches: none
 - Registered in `engine/nvforever/src/classic_look.rs` (fork experiment)
 

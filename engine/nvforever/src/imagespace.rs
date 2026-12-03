@@ -556,8 +556,10 @@ const MOTION_MAX_REACH: f32 = 0.08;
 
 /// What is nearer to the eye than this (game units) moves with the view, the player's own
 /// arms and weapon, and is not smeared [hypothesis: the game's own setting for the gun,
-/// `fIronSightsGunMotionBlur`, is 0; the arms lie within it, as for the Pip-Boy].
-const MOTION_SHARP: f32 = 40.0;
+/// `fIronSightsGunMotionBlur`, is 0; the arms lie within it, as for the Pip-Boy]. 150, not
+/// 40: the held 9mm pistol's muzzle end lies past 40 in the depth prepass and was smeared
+/// on a brisk turn [observed 2026-12-03, fork classic-look: sharp at 150, smeared at 40].
+const MOTION_SHARP: f32 = 150.0;
 
 /// A camera that moved further than this (game units) or turned more than
 /// [`MOTION_CUT_TURN`] (radians) in one frame was cut to a new view, not moved: no smear

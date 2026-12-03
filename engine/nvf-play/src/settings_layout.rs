@@ -511,6 +511,7 @@ mod shared_table_tests {
         ("retro-aspect", "Graphics"),
         ("camera-motion-blur", "Graphics"),
         ("shot-blur", "Graphics"),
+        ("retro-sky", "Graphics"),
         ("distant-lights", "Graphics"),
         ("volumetric-light", "Graphics"),
         ("volumetric-light-strength", "Graphics"),

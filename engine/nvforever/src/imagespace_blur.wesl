@@ -157,7 +157,7 @@ fn blur(uv: vec2<f32>, dir: vec2<f32>) -> vec4<f32> {
 
 // Motion blur (image-modifiers.md §9.4): samples along the point's own motion on the
 // screen over the exposure [hypothesis, the count].
-const MOTION_TAPS: i32 = 12;
+const MOTION_TAPS: i32 = 16;
 
 // The depth prepass's value at `uv` (reverse depth: larger is nearer, 0 the sky).
 fn raw_depth(uv: vec2<f32>) -> f32 {
@@ -201,10 +201,14 @@ fn motion_blur(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         return centre;
     }
     let step = smear / dims / f32(MOTION_TAPS - 1);
+    // Each pixel's samples start at a different point of their spacing (interleaved
+    // gradient noise), so a long smear shows a fine grain, not a comb of copies
+    // [design, fork classic-look 2026-12-03].
+    let jitter = fract(52.9829189 * fract(dot(in.position.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
     var acc = centre.rgb;
     var total = 1.0;
     for (var i = 1; i < MOTION_TAPS; i++) {
-        let at = clamp(uv - step * f32(i), vec2(0.0), vec2(1.0));
+        let at = clamp(uv - step * (f32(i) + jitter), vec2(0.0), vec2(1.0));
         if own_body(raw_depth(at)) {
             continue;
         }

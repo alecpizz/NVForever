@@ -818,6 +818,46 @@ fn next_unit(state: &mut u64) -> f32 {
     (z >> 40) as f32 / (1u64 << 24) as f32
 }
 
+/// The classic look's Sky colour (classic_look.rs; fork experiment): how far the sky's,
+/// the fog's and the clouds' colours lean toward a dusty brown-grey of the same lightness
+/// (0: as the weather has them, 1: wholly) [design: the user's reference footage, a
+/// polluted overcast]. A global, not a field, so every `SkyState` made in tests and
+/// sessions keeps its literal.
+static POLLUTION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The brown-grey the polluted colours lean to, per unit of lightness: a little darker
+/// than the colour it replaces, as a smoggy sky is [design, by eye].
+const POLLUTED_TINT: [f32; 3] = [0.96, 0.94, 0.87];
+
+/// Set the Sky colour's amount (0 to 1).
+pub fn set_pollution(amount: f32) {
+    POLLUTION.store(amount.clamp(0.0, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The Sky colour's amount now.
+pub fn pollution() -> f32 {
+    f32::from_bits(POLLUTION.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// `c` leaned `amount` of the way to [`POLLUTED_TINT`] at its own lightness (any scale:
+/// 0 to 1 or bytes).
+pub fn polluted(c: [f32; 3], amount: f32) -> [f32; 3] {
+    if amount <= 0.0 {
+        return c;
+    }
+    let lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    std::array::from_fn(|i| c[i] + (lum * POLLUTED_TINT[i] - c[i]) * amount)
+}
+
+/// A weather colour with the Sky colour on it: the air's colours (sky upper and lower,
+/// horizon, fog) only; light and sun keep theirs.
+fn polluted_color(ty: ColorType, c: [f32; 3]) -> [f32; 3] {
+    match ty {
+        ColorType::SkyUpper | ColorType::SkyLower | ColorType::Horizon | ColorType::Fog => polluted(c, pollution()),
+        _ => c,
+    }
+}
+
 impl SkyState {
     /// The worldspace's climate (or its parent's) and the weather: `pinned` (`--weather`)
     /// for good, else `start` (a loaded game's) or the climate's most likely, followed by
@@ -1386,13 +1426,14 @@ impl SkyState {
     pub fn color(&self, ty: ColorType) -> [f32; 3] {
         let of = |w: &Weather| w.color_with(&self.climate, ty, self.hour, self.weather_visual_overrides.colors.get(&w.form_id));
         let cur = of(&self.weather);
-        match &self.prev {
+        let c = match &self.prev {
             Some(p) => {
                 let old = of(p);
                 std::array::from_fn(|i| old[i] + (cur[i] - old[i]) * self.fade)
             }
             None => cur,
-        }
+        };
+        polluted_color(ty, c)
     }
 
     /// A colour type now as stored (0..255 per channel, blended on the bytes;
@@ -1401,19 +1442,20 @@ impl SkyState {
     pub fn color_bytes(&self, ty: ColorType) -> [f32; 3] {
         let of = |w: &Weather| w.color_bytes_with(&self.climate, ty, self.hour, self.weather_visual_overrides.colors.get(&w.form_id));
         let cur = of(&self.weather);
-        match &self.prev {
+        let c = match &self.prev {
             Some(p) => {
                 let old = of(p);
                 std::array::from_fn(|i| old[i] + (cur[i] - old[i]) * self.fade)
             }
             None => cur,
-        }
+        };
+        polluted_color(ty, c)
     }
 
     /// Cloud layer `layer`'s colour for `w` at the current hour, with any live session
     /// `SetWeatherRGBColor` type-2 (`PNAM`) overrides applied.
     pub fn cloud_color_for(&self, w: &Weather, layer: usize) -> [f32; 3] {
-        w.cloud_color_with(&self.climate, layer, self.hour, self.weather_visual_overrides.cloud_colors.get(&w.form_id))
+        polluted(w.cloud_color_with(&self.climate, layer, self.hour, self.weather_visual_overrides.cloud_colors.get(&w.form_id)), pollution())
     }
 
     /// Effective per-time-of-day image-space adapters for weather `weather_id`: authored

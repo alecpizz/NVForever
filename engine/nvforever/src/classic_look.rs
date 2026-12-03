@@ -3,7 +3,7 @@
 //! (DOS-style pixel blocks, posterized colour, a sepia grade, a 4:3 frame, heavy motion and
 //! shot blur) [design: none of it is in the original].
 //!
-//! Six rows on the settings page (Graphics > Classic Look), each a short list:
+//! Seven rows on the settings page (Graphics > Classic Look), each a short list:
 //!
 //! - **Pixelation**: the picture drawn in square blocks of 2, 3 or 4 pixels of a 1080-line
 //!   screen (scaled with the screen's height), each block the colour of its centre pixel.
@@ -13,6 +13,8 @@
 //! - **4:3 picture**: black bars at the sides of a wider screen.
 //! - **Camera motion blur**: the image-space grade's smear of camera motion
 //!   (imagespace.rs `motion_blur`), held at least at this strength.
+//! - **Sky colour**: the weather's sky, horizon, fog and cloud colours leaned toward a
+//!   dusty brown-grey of the same lightness (sky.rs `polluted`), Dusty or Polluted.
 //! - **Shot blur**: each of the player's shots sends a short radial blur out from the screen
 //!   centre with a slight flash, through the grade's radial blur (as an image-space
 //!   modifier's would).
@@ -68,15 +70,17 @@ const GRADE: usize = 2;
 const ASPECT: usize = 3;
 const MOTION: usize = 4;
 const SHOT: usize = 5;
+const SKY: usize = 6;
 
 /// The rows, in the page's order (nvf_settings_layout `SECTIONS`).
-const ROWS: [Row; 6] = [
+const ROWS: [Row; 7] = [
     Row { key: "retro-pixels", label: "Pixelation", note: "Draws the picture in square blocks, like an old game at a low resolution. Not in the original.", names: &["Off", "Small", "Medium", "Large"] },
-    Row { key: "retro-colours", label: "Colour banding", note: "Holds each colour to fewer steps, so smooth skies and shadows show bands. Not in the original.", names: &["Off", "Subtle", "Strong"] },
+    Row { key: "retro-colours", label: "Colour banding", note: "Holds the picture's lightness to fewer steps, so smooth skies and shadows show bands. Not in the original.", names: &["Off", "Subtle", "Strong"] },
     Row { key: "retro-grade", label: "Retro grade", note: "Sepia: most colour out, a warm brown tint and deep blacks. Muted: the same without the tint. Not in the original.", names: &["Off", "Sepia", "Muted"] },
     Row { key: "retro-aspect", label: "4:3 picture", note: "Black bars at the sides of a wide screen, for the shape of an old monitor. The HUD stays at the screen's edges.", names: &["Off", "On"] },
     Row { key: "camera-motion-blur", label: "Camera motion blur", note: "Smears the world as the view turns and moves; your arms and weapon stay sharp. Not in the original.", names: &["Off", "Low", "Medium", "High"] },
     Row { key: "shot-blur", label: "Shot blur", note: "Each of your shots blurs the picture out from the centre for a moment, with a slight flash. Not in the original.", names: &["Off", "Light", "Heavy"] },
+    Row { key: "retro-sky", label: "Sky colour", note: "Turns the blue out of the sky, the clouds and the distant haze toward a dusty brown-grey, like polluted air. Not in the original.", names: &["Off", "Dusty", "Polluted"] },
 ];
 
 /// Block size of each Pixelation choice on a 1080-line screen [design: Large is the
@@ -98,11 +102,14 @@ const SHOT_FLASH: f32 = 0.10;
 /// it rises (imagespace.wesl `radial_amount`) [design: the centre stays readable].
 const SHOT_START: f32 = 0.12;
 const SHOT_RAMP: f32 = 0.6;
+/// How far the sky's colours lean to brown-grey for each Sky colour choice (sky.rs
+/// `polluted`) [design, by eye against the reference].
+const SKY_AMOUNT: [f32; 3] = [0.0, 0.55, 0.9];
 
 /// The chosen index of each row.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClassicLook {
-    pub chosen: [usize; 6],
+    pub chosen: [usize; 7],
 }
 
 impl ClassicLook {
@@ -176,6 +183,7 @@ impl Plugin for ClassicLookPlugin {
         add_row::<ASPECT>(app);
         add_row::<MOTION>(app);
         add_row::<SHOT>(app);
+        add_row::<SKY>(app);
     }
 }
 
@@ -188,6 +196,7 @@ fn sync_pass(mut commands: Commands, look: Res<ClassicLook>, mut cams: Query<(En
     if *told != Some(*look) {
         let shown: Vec<String> = ROWS.iter().zip(look.chosen).map(|(r, i)| format!("{} {}", r.key, r.names[i])).collect();
         info!("classic look: {}", shown.join(", "));
+        crate::sky::set_pollution(SKY_AMOUNT[look.chosen[SKY]]);
         *told = Some(*look);
     }
     for (entity, camera, pass) in &mut cams {
@@ -257,10 +266,10 @@ mod tests {
 
     #[test]
     fn blocks_scale_with_the_screen_and_stay_at_least_two_pixels() {
-        let look = ClassicLook { chosen: [3, 0, 0, 0, 0, 0] };
+        let look = ClassicLook { chosen: [3, 0, 0, 0, 0, 0, 0] };
         assert_eq!(look.pass(1080.0).params.x, 4.0);
         assert_eq!(look.pass(2160.0).params.x, 8.0);
-        assert_eq!(ClassicLook { chosen: [1, 0, 0, 0, 0, 0] }.pass(720.0).params.x, 2.0);
+        assert_eq!(ClassicLook { chosen: [1, 0, 0, 0, 0, 0, 0] }.pass(720.0).params.x, 2.0);
     }
 
     #[test]
@@ -282,5 +291,6 @@ mod tests {
         assert_eq!(ROWS[COLOURS].names.len(), COLOUR_LEVELS.len());
         assert_eq!(ROWS[MOTION].names.len(), MOTION_FLOOR.len());
         assert_eq!(ROWS[SHOT].names.len(), SHOT_PEAK.len());
+        assert_eq!(ROWS[SKY].names.len(), SKY_AMOUNT.len());
     }
 }

@@ -66,9 +66,14 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         c = clamp((c - vec3(BLACK_POINT)) / (1.0 - BLACK_POINT), vec3(0.0), vec3(1.0));
         c = mix(c, c * c * (3.0 - 2.0 * c), S_CURVE);
     }
+    // Banding on the lightness, the colour scaled with it: banding each channel apart
+    // turned dark near-greys green and purple where their channels rounded apart
+    // [observed 2026-12-03: South Vegas ruins, Strong].
     if k.y >= 2.0 {
         let n = k.y - 1.0;
-        c = floor(c * n + 0.5) / n;
+        let lum = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+        let banded = floor(lum * n + 0.5) / n;
+        c = c * (banded / lum);
     }
     return vec4(to_linear(clamp(c, vec3(0.0), vec3(1.0))) + excess, src.a);
 }
