@@ -3,18 +3,23 @@
 //! (DOS-style pixel blocks, posterized colour, a sepia grade, a 4:3 frame, heavy motion and
 //! shot blur) [design: none of it is in the original].
 //!
-//! Seven rows on the settings page (Graphics > Classic Look), each a short list:
+//! Ten rows on the settings page (Graphics > Classic Look), each a short list:
 //!
 //! - **Pixelation**: the picture drawn in square blocks of 2, 3 or 4 pixels of a 1080-line
 //!   screen (scaled with the screen's height), each block the colour of its centre pixel.
 //! - **Colour banding**: each channel held to 24 or 12 levels of its display value.
-//! - **Retro grade**: Sepia (most colour taken out, a warm brown tint, crushed blacks and a
-//!   soft S-curve) or Muted (the same without the tint).
+//! - **Retro grade**: Sepia (most colour taken out, a warm brown tint, a soft S-curve and
+//!   faded, milky blacks) or Muted (the same without the tint).
 //! - **4:3 picture**: black bars at the sides of a wider screen.
 //! - **Camera motion blur**: the image-space grade's smear of camera motion
 //!   (imagespace.rs `motion_blur`), held at least at this strength.
 //! - **Sky colour**: the weather's sky, horizon, fog and cloud colours leaned toward a
 //!   dusty brown-grey of the same lightness (sky.rs `polluted`), Dusty or Polluted.
+//! - **Overcast**: the sun's light cut, the ambient light raised and the weather's fog drawn
+//!   in to a haze a few hundred metres off (sky.rs `overcast`), Grey or Heavy.
+//! - **Soft pixels**: the pixel blocks blended into each other (each pixel between the four
+//!   nearest blocks' colours) instead of hard squares.
+//! - **Minimal HUD**: only the health bar (nvf_play hud.rs `HudMinimal`).
 //! - **Shot blur**: each of the player's shots sends a short radial blur out from the screen
 //!   centre with a slight flash, through the grade's radial blur (as an image-space
 //!   modifier's would).
@@ -71,16 +76,22 @@ const ASPECT: usize = 3;
 const MOTION: usize = 4;
 const SHOT: usize = 5;
 const SKY: usize = 6;
+const OVERCAST: usize = 7;
+const SOFT: usize = 8;
+const HUD: usize = 9;
 
 /// The rows, in the page's order (nvf_settings_layout `SECTIONS`).
-const ROWS: [Row; 7] = [
+const ROWS: [Row; 10] = [
     Row { key: "retro-pixels", label: "Pixelation", note: "Draws the picture in square blocks, like an old game at a low resolution. Not in the original.", names: &["Off", "Small", "Medium", "Large"] },
     Row { key: "retro-colours", label: "Colour banding", note: "Holds the picture's lightness to fewer steps, so smooth skies and shadows show bands. Not in the original.", names: &["Off", "Subtle", "Strong"] },
-    Row { key: "retro-grade", label: "Retro grade", note: "Sepia: most colour out, a warm brown tint and deep blacks. Muted: the same without the tint. Not in the original.", names: &["Off", "Sepia", "Muted"] },
+    Row { key: "retro-grade", label: "Retro grade", note: "Sepia: most colour out, a warm brown tint and faded blacks. Muted: the same without the tint. Not in the original.", names: &["Off", "Sepia", "Muted"] },
     Row { key: "retro-aspect", label: "4:3 picture", note: "Black bars at the sides of a wide screen, for the shape of an old monitor. The HUD stays at the screen's edges.", names: &["Off", "On"] },
     Row { key: "camera-motion-blur", label: "Camera motion blur", note: "Smears the world as the view turns and moves; your arms and weapon stay sharp. Not in the original.", names: &["Off", "Low", "Medium", "High"] },
     Row { key: "shot-blur", label: "Shot blur", note: "Each of your shots blurs the picture out from the centre for a moment, with a slight flash. Not in the original.", names: &["Off", "Light", "Heavy"] },
     Row { key: "retro-sky", label: "Sky colour", note: "Turns the blue out of the sky, the clouds and the distant haze toward a dusty brown-grey, like polluted air. Not in the original.", names: &["Off", "Dusty", "Polluted"] },
+    Row { key: "retro-overcast", label: "Overcast", note: "A dead overcast: weak sun and faint shadows, flatter light, and a brown haze that swallows the distance. Not in the original.", names: &["Off", "Grey", "Heavy"] },
+    Row { key: "retro-soft", label: "Soft pixels", note: "Blends the pixel blocks into each other instead of hard squares, like an old screen. Needs Pixelation. Not in the original.", names: &["Off", "On"] },
+    Row { key: "retro-hud", label: "Minimal HUD", note: "Only the health bar stays: no compass, action points, ammo or crosshair. The use prompt and messages stay.", names: &["Off", "On"] },
 ];
 
 /// Block size of each Pixelation choice on a 1080-line screen [design: Large is the
@@ -105,11 +116,13 @@ const SHOT_RAMP: f32 = 0.6;
 /// How far the sky's colours lean to brown-grey for each Sky colour choice (sky.rs
 /// `polluted`) [design, by eye against the reference].
 const SKY_AMOUNT: [f32; 3] = [0.0, 0.55, 0.9];
+/// The Overcast amount of each choice (sky.rs `overcast`) [design, by eye].
+const OVERCAST_AMOUNT: [f32; 3] = [0.0, 0.55, 1.0];
 
 /// The chosen index of each row.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClassicLook {
-    pub chosen: [usize; 7],
+    pub chosen: [usize; 10],
 }
 
 impl ClassicLook {
@@ -117,6 +130,8 @@ impl ClassicLook {
     pub fn pass(&self, height: f32) -> ClassicLookPass {
         let block = PIXEL_SIZES[self.chosen[PIXELS]];
         let block = if block > 0.0 { (block * height / 1080.0).round().max(2.0) } else { 0.0 };
+        // Soft blocks are sent as a negative size (classic_look.wesl).
+        let block = if self.chosen[SOFT] == 1 { -block } else { block };
         let aspect = if self.chosen[ASPECT] == 1 { 4.0 / 3.0 } else { 0.0 };
         ClassicLookPass { params: Vec4::new(block, COLOUR_LEVELS[self.chosen[COLOURS]], self.chosen[GRADE] as f32, aspect) }
     }
@@ -184,6 +199,9 @@ impl Plugin for ClassicLookPlugin {
         add_row::<MOTION>(app);
         add_row::<SHOT>(app);
         add_row::<SKY>(app);
+        add_row::<OVERCAST>(app);
+        add_row::<SOFT>(app);
+        add_row::<HUD>(app);
     }
 }
 
@@ -192,12 +210,26 @@ type MainView = (With<FlyCam>, With<ImageSpaceGrade>, Without<LensGrade>);
 
 /// Put the pass on the main camera while one of its parts is on, with this screen's
 /// block size; take it off when all are off.
-fn sync_pass(mut commands: Commands, look: Res<ClassicLook>, mut cams: Query<(Entity, &Camera, Option<&mut ClassicLookPass>), MainView>, mut told: Local<Option<ClassicLook>>) {
+#[allow(clippy::type_complexity)]
+fn sync_pass(
+    mut commands: Commands,
+    look: Res<ClassicLook>,
+    mut cams: Query<(Entity, &Camera, Option<&mut ClassicLookPass>), MainView>,
+    hud: Option<ResMut<nvf_play::hud::HudMinimal>>,
+    mut told: Local<Option<ClassicLook>>,
+) {
     if *told != Some(*look) {
         let shown: Vec<String> = ROWS.iter().zip(look.chosen).map(|(r, i)| format!("{} {}", r.key, r.names[i])).collect();
         info!("classic look: {}", shown.join(", "));
         crate::sky::set_pollution(SKY_AMOUNT[look.chosen[SKY]]);
+        crate::sky::set_overcast(OVERCAST_AMOUNT[look.chosen[OVERCAST]]);
         *told = Some(*look);
+    }
+    if let Some(mut hud) = hud {
+        let on = look.chosen[HUD] == 1;
+        if hud.on != on {
+            hud.on = on;
+        }
     }
     for (entity, camera, pass) in &mut cams {
         let height = camera.physical_target_size().map_or(1080.0, |s| s.y as f32);
@@ -266,10 +298,10 @@ mod tests {
 
     #[test]
     fn blocks_scale_with_the_screen_and_stay_at_least_two_pixels() {
-        let look = ClassicLook { chosen: [3, 0, 0, 0, 0, 0, 0] };
+        let look = ClassicLook { chosen: [3, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
         assert_eq!(look.pass(1080.0).params.x, 4.0);
         assert_eq!(look.pass(2160.0).params.x, 8.0);
-        assert_eq!(ClassicLook { chosen: [1, 0, 0, 0, 0, 0, 0] }.pass(720.0).params.x, 2.0);
+        assert_eq!(ClassicLook { chosen: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0] }.pass(720.0).params.x, 2.0);
     }
 
     #[test]
@@ -292,5 +324,15 @@ mod tests {
         assert_eq!(ROWS[MOTION].names.len(), MOTION_FLOOR.len());
         assert_eq!(ROWS[SHOT].names.len(), SHOT_PEAK.len());
         assert_eq!(ROWS[SKY].names.len(), SKY_AMOUNT.len());
+        assert_eq!(ROWS[OVERCAST].names.len(), OVERCAST_AMOUNT.len());
+    }
+
+    #[test]
+    fn soft_pixels_send_a_negative_block_and_nothing_without_pixelation() {
+        let mut look = ClassicLook::default();
+        look.chosen[SOFT] = 1;
+        assert!(!look.pass_on());
+        look.chosen[PIXELS] = 3;
+        assert_eq!(look.pass(1080.0).params.x, -4.0);
     }
 }

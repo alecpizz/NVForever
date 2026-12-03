@@ -6,7 +6,7 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 struct Classic {
-    // x: block size in pixels (< 2: none), y: levels per channel (< 2: none),
+    // x: block size in pixels (|x| < 2: none; negative: soft blocks), y: levels per channel (< 2: none),
     // z: grade (0 none, 1 sepia, 2 muted), w: aspect kept (0: the whole screen).
     params: vec4<f32>,
 }
@@ -21,8 +21,10 @@ struct Classic {
 const SEPIA_KEEP: f32 = 0.30;
 const MUTED_KEEP: f32 = 0.45;
 const SEPIA_TINT: vec3<f32> = vec3<f32>(1.10, 0.98, 0.80);
-const BLACK_POINT: f32 = 0.045;
-const S_CURVE: f32 = 0.45;
+// Faded blacks: the darkest display value the grade leaves (the reference's darkest
+// tenth sits at 3 to 7 % grey) [design: measured on the user's reference footage].
+const BLACK_LIFT: f32 = 0.03;
+const S_CURVE: f32 = 0.8;
 
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
@@ -45,14 +47,29 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             return vec4(0.0, 0.0, 0.0, 1.0);
         }
     }
-    // Pixel blocks counted from the screen's centre, each the colour of its centre pixel.
-    var q = p;
-    if k.x >= 2.0 {
+    // Pixel blocks counted from the screen's centre, each the colour of its centre pixel;
+    // soft blocks (a negative size) blend each pixel between its four nearest blocks.
+    var src = textureLoad(screen, vec2<i32>(p), 0);
+    let block = abs(k.x);
+    if block >= 2.0 {
         let centre = floor(0.5 * dims);
-        q = floor((p - centre) / k.x) * k.x + floor(0.5 * k.x) + centre;
-        q = clamp(q, vec2(0.0), dims - 1.0);
+        let half = floor(0.5 * block);
+        if k.x > 0.0 {
+            let q = clamp(floor((p - centre) / block) * block + half + centre, vec2(0.0), dims - 1.0);
+            src = textureLoad(screen, vec2<i32>(q), 0);
+        } else {
+            let g = (p + 0.5 - centre - half - 0.5) / block;
+            let g0 = floor(g);
+            let f = g - g0;
+            let q00 = clamp((g0) * block + half + centre, vec2(0.0), dims - 1.0);
+            let q10 = clamp((g0 + vec2(1.0, 0.0)) * block + half + centre, vec2(0.0), dims - 1.0);
+            let q01 = clamp((g0 + vec2(0.0, 1.0)) * block + half + centre, vec2(0.0), dims - 1.0);
+            let q11 = clamp((g0 + vec2(1.0, 1.0)) * block + half + centre, vec2(0.0), dims - 1.0);
+            let top = mix(textureLoad(screen, vec2<i32>(q00), 0), textureLoad(screen, vec2<i32>(q10), 0), f.x);
+            let bottom = mix(textureLoad(screen, vec2<i32>(q01), 0), textureLoad(screen, vec2<i32>(q11), 0), f.x);
+            src = mix(top, bottom, f.y);
+        }
     }
-    let src = textureLoad(screen, vec2<i32>(q), 0);
     let lin = max(src.rgb, vec3(0.0));
     let excess = max(lin - vec3(1.0), vec3(0.0));
     var c = to_srgb(min(lin, vec3(1.0)));
@@ -63,8 +80,9 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         if sepia {
             c = c * SEPIA_TINT;
         }
-        c = clamp((c - vec3(BLACK_POINT)) / (1.0 - BLACK_POINT), vec3(0.0), vec3(1.0));
+        c = clamp(c, vec3(0.0), vec3(1.0));
         c = mix(c, c * c * (3.0 - 2.0 * c), S_CURVE);
+        c = vec3(BLACK_LIFT) + c * (1.0 - BLACK_LIFT);
     }
     // Banding on the lightness, the colour scaled with it: banding each channel apart
     // turned dark near-greys green and purple where their channels rounded apart

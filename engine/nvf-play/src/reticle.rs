@@ -514,14 +514,14 @@ pub(crate) struct Root;
 /// One of the two crosshairs: the filled one is shown while something can be used. The
 /// plain one is drawn in two halves (`side` −1 left, 1 right) that the spread moves apart.
 #[derive(Component)]
-struct Cross {
+pub(crate) struct Cross {
     filled: bool,
     side: f32,
 }
 
 /// One of the gun cross's bars, pointing in from `dir` (module notes).
 #[derive(Component)]
-struct Bar {
+pub(crate) struct Bar {
     dir: Vec2,
 }
 

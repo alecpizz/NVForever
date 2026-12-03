@@ -701,8 +701,9 @@ impl Plugin for HudPlugin {
             .init_resource::<crate::interface::HudBuild>()
             .add_plugins((crate::hud_target::HudTargetPlugin, crate::hud_limbs::HudLimbsPlugin, crate::hud_needs::HudNeedsPlugin, crate::hud_breath::HudBreathPlugin, crate::grenade_indicator::GrenadeIndicatorPlugin, crate::heartbeat::HeartbeatPlugin, crate::marker_added::MarkerAddedPlugin))
             .init_resource::<HudHidden>()
+            .init_resource::<HudMinimal>()
             .add_systems(Update, (gather, draw, pips, texts, enemy_colours, place_name, armor_row).chain().in_set(HudSet).in_set(PlaySet::Ui))
-            .add_systems(PostUpdate, hide_parts.before(crate::tiles::vanilla::hide_hand_built).before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate));
+            .add_systems(PostUpdate, (hide_parts, minimal_hud).chain().before(crate::tiles::vanilla::hide_hand_built).before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate));
     }
 }
 
@@ -917,6 +918,40 @@ fn hide_parts(
         for mut v in &mut words {
             v.set_if_neq(Visibility::Hidden);
         }
+    }
+}
+
+/// A pared-down HUD (the classic look's Minimal HUD, nvforever classic_look.rs; a fork
+/// experiment): only the health bar stays; the compass, the action points, condition and
+/// ammo piece and the crosshair's marks go (its activation prompt stays) [design: the user's reference footage, a near-bare
+/// screen]. Messages, the quest line and the limbs stay, as they tell what just happened.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
+pub struct HudMinimal {
+    pub on: bool,
+}
+
+/// The [`HudMinimal`] parts hidden after every drawer has set its pieces; given back
+/// (`Inherited`) when it is off, as nothing else sets the wrappers' visibility.
+#[allow(clippy::type_complexity)]
+fn minimal_hud(
+    minimal: Res<HudMinimal>,
+    mut wrappers: Query<(&crate::hud_readability::HudSize, &mut Visibility), (Without<crate::reticle::Cross>, Without<crate::reticle::Bar>)>,
+    mut reticle: Query<&mut Visibility, (Or<(With<crate::reticle::Cross>, With<crate::reticle::Bar>)>, Without<crate::hud_readability::HudSize>)>,
+    mut was: Local<bool>,
+) {
+    for (size, mut v) in &mut wrappers {
+        if size.0 != crate::hud_readability::Part::Health {
+            v.set_if_neq(if minimal.on { Visibility::Hidden } else { Visibility::Inherited });
+        }
+    }
+    if minimal.on {
+        for mut v in &mut reticle {
+            v.set_if_neq(Visibility::Hidden);
+        }
+    }
+    if *was != minimal.on {
+        info!("hud: minimal {}", if minimal.on { "on: the health bar alone" } else { "off" });
+        *was = minimal.on;
     }
 }
 

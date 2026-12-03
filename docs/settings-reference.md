@@ -1553,11 +1553,11 @@ below cover them all.
 
 ### `retro-grade`: Retro grade
 
-- On the page: Sepia: most colour out, a warm brown tint and deep blacks. Muted: the same
+- On the page: Sepia: most colour out, a warm brown tint and faded blacks. Muted: the same
   without the tint. Not in the original.
 - In full: Off, Sepia or Muted, on top of the image space's own grade: Sepia keeps 30 % of the
-  colour and tints it brown, Muted keeps 45 % untinted; both lower the black point a little
-  and steepen the contrast along a soft S-curve.
+  colour and tints it brown, Muted keeps 45 % untinted; both steepen the contrast along a
+  soft S-curve and then lift black to 5 % grey, the faded, milky blacks of old film.
 - Command-line switches: none
 - Registered in `engine/nvforever/src/classic_look.rs` (fork experiment)
 
@@ -1598,6 +1598,38 @@ below cover them all.
 - In full: Off, Dusty or Polluted: the weather's sky-upper, sky-lower, horizon, fog and cloud
   colours lean 55 % or 90 % of the way to a brown-grey of their own lightness, so the fog
   over far land follows. Sunlight, ambient light and the sun keep the weather's colours.
+- Command-line switches: none
+- Registered in `engine/nvforever/src/classic_look.rs` (fork experiment)
+
+### `retro-overcast`: Overcast
+
+- On the page: A dead overcast: weak sun and faint shadows, flatter light, and a brown haze
+  that swallows the distance. Not in the original.
+- In full: Off, Grey or Heavy (0.55 or 1 of the full effect): the sun's light cut by up to
+  60 %, the ambient light raised by up to 50 %, the sky, cloud and haze colours darkened by up
+  to 45 %, and the weather's fog drawn in, its far end
+  toward 70,000 units (never further than the weather's own) and its near end toward 0.
+  With Sky colour on, the haze takes its brown-grey.
+- Command-line switches: none
+- Registered in `engine/nvforever/src/classic_look.rs` (fork experiment)
+
+### `retro-soft`: Soft pixels
+
+- On the page: Blends the pixel blocks into each other instead of hard squares, like an old
+  screen. Needs Pixelation. Not in the original.
+- In full: Off or On: each pixel is blended between the four nearest blocks' centre colours
+  (bilinear), so the blocks' size still sets how coarse the picture is but their edges go
+  soft.
+- Command-line switches: none
+- Registered in `engine/nvforever/src/classic_look.rs` (fork experiment)
+
+### `retro-hud`: Minimal HUD
+
+- On the page: Only the health bar stays: no compass, action points, ammo or crosshair. The
+  use prompt and messages stay.
+- In full: Off or On: the compass, the action points, condition and ammo piece and the
+  crosshair's marks are hidden; the health bar, the activation prompt, messages, the quest
+  line and the limb figures stay. Works with the hand-built HUD and the tile-drawn one.
 - Command-line switches: none
 - Registered in `engine/nvforever/src/classic_look.rs` (fork experiment)
 

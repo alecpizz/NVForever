@@ -4305,7 +4305,7 @@ mod benchmark_tests {
 
     /// The rows its plugin registers in every run, a benchmark's too (tone_presets.rs).
     /// The classic look's rows too (classic_look.rs).
-    const BY_PLUGIN: [&str; 8] = ["tonemap-preset", "retro-pixels", "retro-colours", "retro-grade", "retro-aspect", "camera-motion-blur", "shot-blur", "retro-sky"];
+    const BY_PLUGIN: [&str; 11] = ["tonemap-preset", "retro-pixels", "retro-colours", "retro-grade", "retro-aspect", "camera-motion-blur", "shot-blur", "retro-sky", "retro-overcast", "retro-soft", "retro-hud"];
 
     /// An app with the resources the explorer has when a benchmark registers its rows, and the
     /// rows registered.

@@ -829,6 +829,44 @@ static POLLUTION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::n
 /// than the colour it replaces, as a smoggy sky is [design, by eye].
 const POLLUTED_TINT: [f32; 3] = [0.96, 0.94, 0.87];
 
+/// The classic look's Overcast (classic_look.rs; fork experiment): 0 as the weather has
+/// it, 1 a dead overcast: the sun's light cut, the ambient light raised to make up for it
+/// (flat light, faint shadows) and the weather's fog drawn in to a brown haze a block away
+/// [design: the user's reference footage]. A global, as [`POLLUTION`].
+static OVERCAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// How much of the sun's light a full overcast cuts, how much it adds to the ambient
+/// light, how near its fog ends (game units; about 1 km) and how much darker it makes the
+/// sky and the haze (a heavy cloud deck lets less light through) [design, by eye against
+/// the reference: a dark grey sky, the distance fading to a dim brown].
+const OVERCAST_SUN_CUT: f32 = 0.6;
+const OVERCAST_AMBIENT_GAIN: f32 = 0.5;
+const OVERCAST_FOG_FAR: f32 = 100_000.0;
+const OVERCAST_AIR_DIM: f32 = 0.45;
+
+/// Set the Overcast amount (0 to 1).
+pub fn set_overcast(amount: f32) {
+    OVERCAST.store(amount.clamp(0.0, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The Overcast amount now.
+pub fn overcast() -> f32 {
+    f32::from_bits(OVERCAST.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A weather's fog range drawn in by the Overcast: the far end toward
+/// [`OVERCAST_FOG_FAR`] (never further than the weather's own), the near end halved,
+/// so what is close keeps its contrast.
+fn hazed(near: f32, far: f32, strength: f32) -> (f32, f32, f32) {
+    let o = overcast();
+    if o <= 0.0 {
+        return (near, far, strength);
+    }
+    let far2 = far + (far.min(OVERCAST_FOG_FAR) - far) * o;
+    let near2 = (near * (1.0 - 0.5 * o)).min(far2 * 0.5);
+    (near2, far2, strength)
+}
+
 /// Set the Sky colour's amount (0 to 1).
 pub fn set_pollution(amount: f32) {
     POLLUTION.store(amount.clamp(0.0, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
@@ -853,7 +891,7 @@ pub fn polluted(c: [f32; 3], amount: f32) -> [f32; 3] {
 /// horizon, fog) only; light and sun keep theirs.
 fn polluted_color(ty: ColorType, c: [f32; 3]) -> [f32; 3] {
     match ty {
-        ColorType::SkyUpper | ColorType::SkyLower | ColorType::Horizon | ColorType::Fog => polluted(c, pollution()),
+        ColorType::SkyUpper | ColorType::SkyLower | ColorType::Horizon | ColorType::Fog => polluted(c, pollution()).map(|v| v * (1.0 - OVERCAST_AIR_DIM * overcast())),
         _ => c,
     }
 }
@@ -1455,7 +1493,7 @@ impl SkyState {
     /// Cloud layer `layer`'s colour for `w` at the current hour, with any live session
     /// `SetWeatherRGBColor` type-2 (`PNAM`) overrides applied.
     pub fn cloud_color_for(&self, w: &Weather, layer: usize) -> [f32; 3] {
-        polluted(w.cloud_color_with(&self.climate, layer, self.hour, self.weather_visual_overrides.cloud_colors.get(&w.form_id)), pollution())
+        polluted(w.cloud_color_with(&self.climate, layer, self.hour, self.weather_visual_overrides.cloud_colors.get(&w.form_id)), pollution()).map(|v| v * (1.0 - OVERCAST_AIR_DIM * overcast()))
     }
 
     /// Effective per-time-of-day image-space adapters for weather `weather_id`: authored
@@ -1521,13 +1559,13 @@ impl SkyState {
         let cur = fog_of(&self.weather);
         let prev = match &self.prev {
             Some(p) => fog_of(p),
-            None => return cur.map(|(n, f)| (n, f, 1.0)),
+            None => return cur.map(|(n, f)| hazed(n, f, 1.0)),
         };
         let t = self.fade;
         match (prev, cur) {
-            (Some((pn, pf)), Some((n, f))) => Some((pn + (n - pn) * t, pf + (f - pf) * t, 1.0)),
-            (Some((n, f)), None) => Some((n, f, 1.0 - t)),
-            (None, Some((n, f))) => Some((n, f, t)),
+            (Some((pn, pf)), Some((n, f))) => Some(hazed(pn + (n - pn) * t, pf + (f - pf) * t, 1.0)),
+            (Some((n, f)), None) => Some(hazed(n, f, 1.0 - t)),
+            (None, Some((n, f))) => Some(hazed(n, f, t)),
             (None, None) => None,
         }
     }
@@ -3138,7 +3176,7 @@ pub fn update_sky(
     }
     let amb = sky.color(ColorType::Ambient);
     ambient.color = crate::lights::display_ambient([amb[0] + flash.x, amb[1] + flash.y, amb[2] + flash.z].map(crate::lights::linear_to_display));
-    ambient.brightness = unit * AMBIENT_SHARE;
+    ambient.brightness = unit * AMBIENT_SHARE * (1.0 + OVERCAST_AMBIENT_GAIN * overcast());
     (sky.display_lights.ambient_color, sky.display_lights.ambient_brightness) = (ambient.color, ambient.brightness);
 
     // No fog: the fog colour's alpha scales the whole effect, so zero turns it off.
@@ -3214,7 +3252,7 @@ pub(crate) fn sun_illuminance(sun_y: f32, full: f32, moon_mult: f32, physical: b
         let moon = MOON_SHARE * gain;
         if moon_mult == 1.0 { moon } else { moon * moon_mult }
     };
-    full * (sun_y.abs() / HORIZON_FADE.sin()).min(1.0) * share
+    full * (sun_y.abs() / HORIZON_FADE.sin()).min(1.0) * share * (1.0 - OVERCAST_SUN_CUT * overcast())
 }
 
 /// The direction towards an interior's directional light, in game axes, from its XCLL
