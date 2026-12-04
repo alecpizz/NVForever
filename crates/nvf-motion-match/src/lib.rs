@@ -43,6 +43,7 @@ pub mod kdtree;
 pub mod retarget;
 pub mod source;
 pub mod trajectory;
+pub mod ual;
 
 pub use database::{BuildSettings, Database, Stance};
 pub use instance::{Goal, Instance, Playing, Step};

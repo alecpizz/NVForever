@@ -76,6 +76,8 @@ pub enum Stance {
     Crouch,
     /// The weapon out, standing (100STYLE's Swat: "as if holding a rifle").
     Aim,
+    /// Sprinting (Quaternius's keyframed sprint loop; no capture we can use has one).
+    Sprint,
 }
 
 /// One clip to build from, with its retarget and stance.
@@ -88,6 +90,80 @@ pub struct Input<'a> {
 /// 100STYLE's styles loaded: each style's moves, and the stance it is matched in.
 pub const STYLE_MOVES: [&str; 8] = ["FW", "BW", "SW", "FR", "BR", "SR", "ID", "TR1"];
 pub const STYLES: [(&str, Stance); 3] = [("Neutral", Stance::Stand), ("Crouched", Stance::Crouch), ("Swat", Stance::Aim)];
+
+/// The Environment-aware Motion Matching capture's takes (UPC ViRVIG, Zenodo 17220516,
+/// CC BY 4.0; Xsens, one actor) and the stance each is matched in. Its crouching takes
+/// keep only their crouched frames ([`EMM_CROUCH_HIPS`]); its jumps are not loaded yet.
+pub const EMM_TAKES: [(&str, Stance); 19] = [
+    ("basic_locomotion_1", Stance::Stand),
+    ("basic_locomotion_2", Stance::Stand),
+    ("additional_basic_locomotion_1", Stance::Stand),
+    ("additional_basic_locomotion_2", Stance::Stand),
+    ("circles_1", Stance::Stand),
+    ("circles_2", Stance::Stand),
+    ("circles_3", Stance::Stand),
+    ("circles_4", Stance::Stand),
+    ("locomotion_loops_1", Stance::Stand),
+    ("locomotion_loops_2", Stance::Stand),
+    ("locomotion_loops_3", Stance::Stand),
+    ("locomotion_loops_4", Stance::Stand),
+    ("locomotion_dial", Stance::Stand),
+    ("snakes", Stance::Stand),
+    ("strafe", Stance::Stand),
+    ("turn_in_place", Stance::Stand),
+    ("crouching", Stance::Crouch),
+    ("crouching_extra", Stance::Crouch),
+    ("weapon", Stance::Aim),
+];
+
+/// A crouching take's frames kept: the hips between these shares of their standing
+/// height (lower is kneeling or lying down, higher is standing) [design].
+pub const EMM_CROUCH_HIPS: (f32, f32) = (0.45, 0.82);
+
+/// A keyframed loop's repeats, for a stretch long enough to match into [design].
+const UAL_REPEATS: usize = 12;
+
+/// `path` if it is the file named `name`, else that file somewhere under the folder.
+fn find_named(path: &Path, name: &str) -> Option<std::path::PathBuf> {
+    if path.is_file() {
+        return Some(path.to_path_buf());
+    }
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).ok()?.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(name)) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// The seconds of a clip whose hips are outside `keep` (shares of `hips`), as discard
+/// ranges.
+fn hips_outside(c: &SourceClip, hips: f32, keep: (f32, f32)) -> Vec<(f32, f32)> {
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    let mut from: Option<usize> = None;
+    let n = c.samples.len();
+    for i in 0..=n {
+        let out_now = i < n && {
+            let s = c.samples[i][source::PELVIS].pos.z / hips;
+            s < keep.0 || s > keep.1
+        };
+        match (out_now, from) {
+            (true, None) => from = Some(i),
+            (false, Some(a)) => {
+                out.push((a as f32 / SAMPLE_RATE, (i as f32 - 1.0) / SAMPLE_RATE));
+                from = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
 
 impl ClipData {
     /// The root at a time (between samples by blending).
@@ -135,8 +211,14 @@ pub struct Database {
     /// The same for the weapon-out clips.
     pub aim_frames: Vec<u32>,
     pub aim_kd: KdTree,
+    pub sprint_frames: Vec<u32>,
+    pub sprint_kd: KdTree,
     /// Lowering the hips on a pose (none when the skeleton lacks a leg bone).
     pub legs: Option<crate::retarget::LegRig>,
+    /// The crouched frames' median hips height, a share of standing (1 with none).
+    pub crouch_hips: f32,
+    /// A sprint loop's speed (game units a second), where one was loaded.
+    pub sprint_speed: Option<f32>,
     /// The skeleton bones a pose writes, parents first.
     pub bones: Vec<usize>,
     /// Target units per source centimetre.
@@ -158,6 +240,14 @@ impl Database {
     /// The gem's clips, and 100STYLE's ([`STYLES`]) from `styles` (a folder holding the
     /// `<Style>_<Move>.bvh` files, searched below it) when given.
     pub fn load_with(assets: &Path, styles: Option<&Path>, skel: &TargetSkeleton, settings: BuildSettings) -> Result<Database, String> {
+        Database::load_all(assets, styles, None, None, skel, settings)
+    }
+
+    /// O3DE's capture, with 100STYLE's styles and the EMM capture's takes ([`EMM_TAKES`])
+    /// where given, and Quaternius's loops ([`crate::ual::LOOPS`]) from `ual` (its
+    /// `AL_Standard.fbx`, or a folder holding it). With EMM's crouch, 100STYLE's
+    /// shallower one is left out.
+    pub fn load_all(assets: &Path, styles: Option<&Path>, emm: Option<&Path>, ual: Option<&Path>, skel: &TargetSkeleton, settings: BuildSettings) -> Result<Database, String> {
         use rayon::prelude::*;
         let clips = source::load_clips(assets, &crate::CONTROLLABLE_CLIPS)?;
         let first = assets.join("Animations").join(format!("{}.fbx", crate::CONTROLLABLE_CLIPS[0]));
@@ -165,10 +255,48 @@ impl Database {
         let retarget = Retarget::new(skel, &rest, &crate::retarget::RIN_TO_BIP01)?;
         let rin_hips = rest.joints[source::PELVIS].pos.z - rest.joints[source::ROOT].pos.z;
         let mut bvh = Vec::new();
+        let mut emm_crouch = false;
+        let mut sprint_speed = None;
+        if let Some(p) = ual {
+            let fbx = find_named(p, "AL_Standard.fbx").ok_or_else(|| format!("no AL_Standard.fbx under {}", p.display()))?;
+            let (loops, rest) = crate::ual::load(&fbx, &crate::ual::LOOPS, rin_hips, UAL_REPEATS)?;
+            let rt = Retarget::new(skel, &rest, &crate::retarget::RIN_TO_BIP01)?;
+            for (clip, speed) in loops {
+                if clip.name == "Sprint_Loop" {
+                    sprint_speed = Some(speed);
+                }
+                let stance = if clip.name == "Sprint_Loop" { Stance::Sprint } else { Stance::Stand };
+                bvh.push((clip, rt.clone(), stance));
+            }
+        }
+        if let Some(dir) = emm {
+            let files = crate::bvh::find_files(dir);
+            let wanted: Vec<(std::path::PathBuf, Stance)> = EMM_TAKES
+                .iter()
+                .filter_map(|&(take, stance)| files.iter().find(|p| p.file_stem().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(take))).map(|p| (p.clone(), stance)))
+                .collect();
+            if wanted.is_empty() {
+                return Err(format!("no EMM takes under {}", dir.display()));
+            }
+            let loaded = wanted
+                .par_iter()
+                .map(|(p, stance)| {
+                    let (mut clip, rest) = crate::bvh::load_clip(p, rin_hips, None, *stance == Stance::Aim)?;
+                    if *stance == Stance::Crouch {
+                        clip.discard = hips_outside(&clip, rin_hips, EMM_CROUCH_HIPS);
+                    }
+                    let rt = Retarget::new(skel, &rest, &crate::retarget::RIN_TO_BIP01)?;
+                    Ok((clip, rt, *stance))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            emm_crouch = loaded.iter().any(|(_, _, s)| *s == Stance::Crouch);
+            bvh.extend(loaded);
+        }
         if let Some(dir) = styles {
             let files = crate::bvh::find_files(dir);
             let wanted: Vec<(std::path::PathBuf, Stance)> = STYLES
                 .iter()
+                .filter(|&&(_, stance)| !(emm_crouch && stance == Stance::Crouch))
                 .flat_map(|&(style, stance)| STYLE_MOVES.iter().map(move |m| (format!("{style}_{m}.bvh"), stance)))
                 .filter_map(|(name, stance)| files.iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(&name))).map(|p| (p.clone(), stance)))
                 .collect();
@@ -183,7 +311,7 @@ impl Database {
                 .find_map(|p| std::fs::read_to_string(p).ok())
                 .map(|t| crate::bvh::frame_cuts(&t))
                 .unwrap_or_default();
-            bvh = wanted
+            let styled = wanted
                 .par_iter()
                 .map(|(p, stance)| {
                     let key = p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -192,10 +320,25 @@ impl Database {
                     Ok((clip, rt, *stance))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
+            bvh.extend(styled);
         }
+        // The crouch's depth: the median hips' share over the crouched frames kept.
+        let mut crouched: Vec<f32> = bvh
+            .iter()
+            .filter(|(_, _, s)| *s == Stance::Crouch)
+            .flat_map(|(c, _, _)| c.samples.iter().enumerate().filter(|(i, _)| {
+                let t = *i as f32 / SAMPLE_RATE;
+                !c.discard.iter().any(|&(a, b)| t >= a && t <= b)
+            }).map(|(_, s)| s[source::PELVIS].pos.z / rin_hips))
+            .collect();
+        crouched.sort_by(f32::total_cmp);
+        let crouch_hips = crouched.get(crouched.len() / 2).copied().unwrap_or(1.0);
         let mut inputs: Vec<Input> = clips.into_iter().map(|clip| Input { clip, retarget: &retarget, stance: Stance::Stand }).collect();
         inputs.extend(bvh.iter().map(|(c, rt, stance)| Input { clip: c.clone(), retarget: rt, stance: *stance }));
-        Ok(Database::build_from(&inputs, settings))
+        let mut db = Database::build_from(&inputs, settings);
+        db.crouch_hips = crouch_hips;
+        db.sprint_speed = sprint_speed.map(|v| v * db.scale);
+        Ok(db)
     }
 
     pub fn build(clips: &[SourceClip], retarget: &Retarget, settings: BuildSettings) -> Database {
@@ -239,6 +382,7 @@ impl Database {
         let mut frames = Vec::new();
         let mut crouch_frames = Vec::new();
         let mut aim_frames = Vec::new();
+        let mut sprint_frames = Vec::new();
         let mut data = Vec::with_capacity(clips.len());
         for (k, (d, f)) in built.into_iter().enumerate() {
             features.extend_from_slice(&f);
@@ -247,6 +391,7 @@ impl Database {
             let set = match d.stance {
                 Stance::Crouch => &mut crouch_frames,
                 Stance::Aim => &mut aim_frames,
+                Stance::Sprint => &mut sprint_frames,
                 Stance::Stand => &mut frames,
             };
             set.extend((0..d.len).filter(|&i| {
@@ -257,9 +402,10 @@ impl Database {
         }
         let kd = KdTree::build(&frames, COLUMNS - KD_FROM, settings.max_depth, settings.min_frames, |r, d| features[r as usize * COLUMNS + KD_FROM + d]);
         let crouch_kd = KdTree::build(&crouch_frames, COLUMNS - KD_FROM, settings.max_depth, settings.min_frames, |r, d| features[r as usize * COLUMNS + KD_FROM + d]);
+        let sprint_kd = KdTree::build(&sprint_frames, COLUMNS - KD_FROM, settings.max_depth, settings.min_frames, |r, d| features[r as usize * COLUMNS + KD_FROM + d]);
         let aim_kd = KdTree::build(&aim_frames, COLUMNS - KD_FROM, settings.max_depth, settings.min_frames, |r, d| features[r as usize * COLUMNS + KD_FROM + d]);
         let legs = retarget.leg_rig();
-        Database { clips: data, features, row_clip, frames, kd, crouch_frames, crouch_kd, aim_frames, aim_kd, legs, bones: retarget.out.clone(), scale, metres, missing: retarget.missing().to_vec() }
+        Database { clips: data, features, row_clip, frames, kd, crouch_frames, crouch_kd, aim_frames, aim_kd, sprint_frames, sprint_kd, legs, crouch_hips: 1.0, sprint_speed: None, bones: retarget.out.clone(), scale, metres, missing: retarget.missing().to_vec() }
     }
 
     /// The frames and KD-tree a search in a stance picks from (the standing ones when the
@@ -268,6 +414,7 @@ impl Database {
         match stance {
             Stance::Crouch if !self.crouch_frames.is_empty() => (&self.crouch_frames, &self.crouch_kd),
             Stance::Aim if !self.aim_frames.is_empty() => (&self.aim_frames, &self.aim_kd),
+            Stance::Sprint if !self.sprint_frames.is_empty() => (&self.sprint_frames, &self.sprint_kd),
             _ => (&self.frames, &self.kd),
         }
     }

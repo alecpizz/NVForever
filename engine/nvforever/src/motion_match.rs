@@ -106,11 +106,13 @@ const SPRINT_CADENCE_POWER: f32 = 0.4;
 /// A full sprint lowers the hips this share of their height, for the longer strides'
 /// reach [design].
 const SPRINT_DROP: f32 = 0.05;
+/// Past this share of a sprint's speed the sprint loop is matched, alone [design].
+const SPRINT_STANCE_SHARE: f32 = 0.5;
 
-/// The crouch's hips, lowered below the crouched clips' by this share of the standing
-/// height (100STYLE's crouches keep the hips at 91-94 % of standing, the game's sneak
-/// goes lower) [design].
-const CROUCH_DROP: f32 = 0.22;
+/// The crouch's hips, this share of the standing height: the crouched clips' lowered by
+/// leg IK to it where they are higher (100STYLE's crouches keep the hips at 91-94 % of
+/// standing; EMM's go to about this) [design].
+const CROUCH_HIPS: f32 = 0.7;
 /// How fast the hips go down and up, seconds [design].
 const DROP_HALFLIFE: f32 = 0.12;
 /// A landing: the give peaks this long after the feet come down, seconds [design] ...
@@ -202,6 +204,18 @@ fn styles_dir(data: &std::path::Path) -> Option<std::path::PathBuf> {
     std::env::var_os("NVF_MOTION_MATCH_STYLES").map(Into::into).or_else(|| Some(data.join("100STYLE"))).filter(|d| d.is_dir())
 }
 
+/// The Environment-aware Motion Matching capture's BVH takes (CC BY 4.0, UPC ViRVIG,
+/// Zenodo 17220516): at `NVF_MOTION_MATCH_EMM`, else an `emm` folder beside O3DE's.
+fn emm_dir(data: &std::path::Path) -> Option<std::path::PathBuf> {
+    std::env::var_os("NVF_MOTION_MATCH_EMM").map(Into::into).or_else(|| Some(data.join("emm"))).filter(|d| d.is_dir())
+}
+
+/// Quaternius's Universal Animation Library (CC0; its `AL_Standard.fbx`, the sprint):
+/// at `NVF_MOTION_MATCH_UAL`, else a `ual` folder beside O3DE's.
+fn ual_dir(data: &std::path::Path) -> Option<std::path::PathBuf> {
+    std::env::var_os("NVF_MOTION_MATCH_UAL").map(Into::into).or_else(|| Some(data.join("ual"))).filter(|d: &std::path::PathBuf| d.exists())
+}
+
 fn data_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("NVF_MOTION_MATCH_DATA").map(Into::into).or_else(|| fnv_install::EngineHome::default_root().map(|r| r.join("motion-matching")))
 }
@@ -244,18 +258,29 @@ impl MotionMatching {
             Some(d) => info!("motion matching: 100STYLE from {}", d.display()),
             None => info!("motion matching: no 100STYLE folder (set NVF_MOTION_MATCH_STYLES): O3DE's clips only, no crouch"),
         }
+        let emm = emm_dir(&dir);
+        let ual = ual_dir(&dir);
+        if let Some(d) = &ual {
+            info!("motion matching: Quaternius's loops from {}", d.display());
+        }
+        if let Some(d) = &emm {
+            info!("motion matching: EMM's capture from {}", d.display());
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         info!("motion matching: building the database from {} for a skeleton of {nodes} nodes", assets.display());
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
-            let db = Database::load_with(&assets, styles.as_deref(), &target, Default::default());
+            let db = Database::load_all(&assets, styles.as_deref(), emm.as_deref(), ual.as_deref(), &target, Default::default());
             if let Ok(db) = &db {
                 let (leaves, avg) = db.kd.stats();
                 info!(
-                    "motion matching: database of {} clips, {} frames standing and {} crouched ({:.1} min) in {:.2} s; {} bones written, scale {:.3}, KD-tree {leaves} leaves of {avg} frames; bones missing: {:?}",
+                    "motion matching: database of {} clips, {} frames standing, {} crouched (hips at {:.0} %), {} aiming, sprint {:?} units a second ({:.1} min) in {:.2} s; {} bones written, scale {:.3}, KD-tree {leaves} leaves of {avg} frames; bones missing: {:?}",
                     db.clips.len(),
                     db.frames.len(),
                     db.crouch_frames.len(),
+                    db.crouch_hips * 100.0,
+                    db.aim_frames.len(),
+                    db.sprint_speed.map(|v| v.round()),
                     db.seconds() / 60.0,
                     started.elapsed().as_secs_f32(),
                     db.bones.len(),
@@ -405,11 +430,12 @@ pub fn drive(
     let gait = gait + sprint_share * (run * sprint_speed - gait);
     let speed = gait * push.length().min(1.0);
     // Over the run by `ratio`: `cadence × stride = ratio`.
-    let ratio = 1.0 + sprint_share * (sprint_speed - 1.0).max(0.0);
+    // With a sprint clip the matcher finds it by speed: no warp.
+    let ratio = if db.sprint_speed.is_some() { 1.0 } else { 1.0 + sprint_share * (sprint_speed - 1.0).max(0.0) };
     let cadence = ratio.powf(SPRINT_CADENCE_POWER);
     mm.instance.time_scale = cadence;
     mm.stride = ratio / cadence;
-    mm.sprint = sprint_share;
+    mm.sprint = if db.sprint_speed.is_some() { 0.0 } else { sprint_share };
     // A jump winds up: the key held back while the hips dip, then let through.
     match mm.windup {
         None if intent.jump && grounded => {
@@ -430,6 +456,8 @@ pub fn drive(
         nvf_motion_match::Stance::Crouch
     } else if strafing && !db.aim_frames.is_empty() {
         nvf_motion_match::Stance::Aim
+    } else if sprint_share > SPRINT_STANCE_SHARE && !db.sprint_frames.is_empty() {
+        nvf_motion_match::Stance::Sprint
     } else {
         nvf_motion_match::Stance::Stand
     };
@@ -506,7 +534,7 @@ pub fn drive(
     instance.pose(&db, pose);
     if let Some(legs) = &db.legs {
         let h = legs.hips_height;
-        let want = if sneaking { CROUCH_DROP * h } else { 0.0 };
+        let want = if sneaking { (db.crouch_hips - CROUCH_HIPS).max(0.0) * h } else { 0.0 };
         (mm.drop, mm.drop_v) = spring_f(mm.drop, mm.drop_v, want, DROP_HALFLIFE, dt);
         // The wind-up's dip, eased in over it.
         let windup = mm.windup.map_or(0.0, |t| {

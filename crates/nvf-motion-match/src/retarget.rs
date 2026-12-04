@@ -111,6 +111,7 @@ pub fn heading_rot(h: f32) -> Quat {
 }
 
 /// The retarget, built once for a skeleton.
+#[derive(Clone)]
 pub struct Retarget {
     /// Target bones written (mapped bones and every ancestor below node 0), parents first.
     pub out: Vec<usize>,

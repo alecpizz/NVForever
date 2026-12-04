@@ -84,12 +84,12 @@ pub fn to_game_quat(q: Quat) -> Quat {
     (c * q * c.inverse()).normalize()
 }
 
-fn joint_of(m: glam::Affine3A) -> Joint {
+pub(crate) fn joint_of(m: glam::Affine3A) -> Joint {
     let (_, r, t) = m.to_scale_rotation_translation();
     Joint { pos: to_game_vec(t), rot: to_game_quat(r) }
 }
 
-fn affine(t: &ufbx::Transform) -> glam::Affine3A {
+pub(crate) fn affine(t: &ufbx::Transform) -> glam::Affine3A {
     glam::Affine3A::from_scale_rotation_translation(
         Vec3::new(t.scale.x as f32, t.scale.y as f32, t.scale.z as f32),
         Quat::from_xyzw(t.rotation.x as f32, t.rotation.y as f32, t.rotation.z as f32, t.rotation.w as f32).normalize(),
@@ -97,7 +97,7 @@ fn affine(t: &ufbx::Transform) -> glam::Affine3A {
     )
 }
 
-fn find<'a>(scene: &'a ufbx::Scene, name: &str) -> Option<&'a ufbx::Node> {
+pub(crate) fn find<'a>(scene: &'a ufbx::Scene, name: &str) -> Option<&'a ufbx::Node> {
     scene.nodes.iter().find(|n| n.element.name.as_ref() == name).map(|n| &**n)
 }
 
