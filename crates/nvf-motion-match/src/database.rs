@@ -96,7 +96,9 @@ pub const STYLES: [(&str, Stance); 3] = [("Neutral", Stance::Stand), ("Crouched"
 /// The Environment-aware Motion Matching capture's takes (UPC ViRVIG, Zenodo 17220516,
 /// CC BY 4.0; Xsens, one actor) and the stance each is matched in. Its crouching takes
 /// keep only their crouched frames ([`EMM_CROUCH_HIPS`]); its jumps are not loaded yet.
-pub const EMM_TAKES: [(&str, Stance); 19] = [
+pub const EMM_TAKES: [(&str, Stance); 21] = [
+    ("jumps", Stance::Played),
+    ("jump_extra", Stance::Played),
     ("basic_locomotion_1", Stance::Stand),
     ("basic_locomotion_2", Stance::Stand),
     ("additional_basic_locomotion_1", Stance::Stand),
@@ -117,6 +119,52 @@ pub const EMM_TAKES: [(&str, Stance); 19] = [
     ("crouching_extra", Stance::Crouch),
     ("weapon", Stance::Aim),
 ];
+
+/// A jump found in a played take: both feet up from `takeoff` to `land` (seconds into
+/// the clip), the speed coming in (game units a second), and the hips' rise over their
+/// height at take-off, a share of standing, each sample of the flight.
+#[derive(Debug, Clone)]
+pub struct JumpEvent {
+    pub clip: usize,
+    pub takeoff: f32,
+    pub land: f32,
+    pub speed: f32,
+    pub lift: Vec<f32>,
+}
+
+/// A flight: the lower foot this high (cm, Rin's scale) for at least `JUMP_MIN_AIR`
+/// seconds, with a second of the take before it and `JUMP_AFTER` after [design].
+const JUMP_FOOT: f32 = 12.0;
+const JUMP_MIN_AIR: f32 = 0.3;
+const JUMP_AFTER: f32 = 0.8;
+
+/// The flights in a clip: (takeoff, land, speed in (cm/s), lift shares).
+fn flights(c: &SourceClip, hips: f32) -> Vec<(f32, f32, f32, Vec<f32>)> {
+    let low: Vec<f32> = c.samples.iter().map(|s| s[source::L_FOOT].pos.z.min(s[source::R_FOOT].pos.z)).collect();
+    let n = low.len();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if low[i] <= JUMP_FOOT {
+            i += 1;
+            continue;
+        }
+        let a = i;
+        while i < n && low[i] > JUMP_FOOT {
+            i += 1;
+        }
+        let (t0, t1) = (a as f32 / SAMPLE_RATE, i as f32 / SAMPLE_RATE);
+        if t1 - t0 < JUMP_MIN_AIR || t0 < 1.0 || t1 + JUMP_AFTER > c.duration() {
+            continue;
+        }
+        let k = (0.3 * SAMPLE_RATE) as usize;
+        let speed = (a - k..a).map(|j| (c.samples[j + 1][0].pos - c.samples[j][0].pos).truncate().length() * SAMPLE_RATE).sum::<f32>() / k as f32;
+        let base = c.samples[a][source::PELVIS].pos.z;
+        let lift = (a..=i.min(n - 1)).map(|j| ((c.samples[j][source::PELVIS].pos.z - base) / hips).max(0.0)).collect();
+        out.push((t0, t1, speed, lift));
+    }
+    out
+}
 
 /// A crouching take's frames kept: the hips between these shares of their standing
 /// height (lower is kneeling or lying down, higher is standing) [design].
@@ -221,6 +269,8 @@ pub struct Database {
     pub crouch_hips: f32,
     /// A sprint loop's speed (game units a second), where one was loaded.
     pub sprint_speed: Option<f32>,
+    /// The jumps in the played takes (EMM's), for a jump on the move.
+    pub jumps: Vec<JumpEvent>,
     /// The skeleton bones a pose writes, parents first.
     pub bones: Vec<usize>,
     /// Target units per source centimetre.
@@ -258,6 +308,7 @@ impl Database {
         let rin_hips = rest.joints[source::PELVIS].pos.z - rest.joints[source::ROOT].pos.z;
         let mut bvh = Vec::new();
         let mut emm_crouch = false;
+        let mut found_jumps: Vec<(String, (f32, f32, f32, Vec<f32>))> = Vec::new();
         let mut sprint_speed = None;
         if let Some(p) = ual {
             let fbx = find_named(p, "AL_Standard.fbx").ok_or_else(|| format!("no AL_Standard.fbx under {}", p.display()))?;
@@ -299,6 +350,11 @@ impl Database {
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             emm_crouch = loaded.iter().any(|(_, _, s)| *s == Stance::Crouch);
+            for (c, _, s) in &loaded {
+                if *s == Stance::Played {
+                    found_jumps.extend(flights(c, rin_hips).into_iter().map(|f| (c.name.clone(), f)));
+                }
+            }
             bvh.extend(loaded);
         }
         if let Some(dir) = styles {
@@ -347,6 +403,10 @@ impl Database {
         let mut db = Database::build_from(&inputs, settings);
         db.crouch_hips = crouch_hips;
         db.sprint_speed = sprint_speed.map(|v| v * db.scale);
+        db.jumps = found_jumps
+            .into_iter()
+            .filter_map(|(name, (takeoff, land, speed, lift))| Some(JumpEvent { clip: db.clip_named(&name)?, takeoff, land, speed: speed * db.scale, lift }))
+            .collect();
         Ok(db)
     }
 
@@ -418,7 +478,7 @@ impl Database {
         let sprint_kd = KdTree::build(&sprint_frames, COLUMNS - KD_FROM, settings.max_depth, settings.min_frames, |r, d| features[r as usize * COLUMNS + KD_FROM + d]);
         let aim_kd = KdTree::build(&aim_frames, COLUMNS - KD_FROM, settings.max_depth, settings.min_frames, |r, d| features[r as usize * COLUMNS + KD_FROM + d]);
         let legs = retarget.leg_rig();
-        Database { clips: data, features, row_clip, frames, kd, crouch_frames, crouch_kd, aim_frames, aim_kd, sprint_frames, sprint_kd, legs, crouch_hips: 1.0, sprint_speed: None, bones: retarget.out.clone(), scale, metres, missing: retarget.missing().to_vec() }
+        Database { clips: data, features, row_clip, frames, kd, crouch_frames, crouch_kd, aim_frames, aim_kd, sprint_frames, sprint_kd, legs, crouch_hips: 1.0, sprint_speed: None, jumps: Vec::new(), bones: retarget.out.clone(), scale, metres, missing: retarget.missing().to_vec() }
     }
 
     /// The frames and KD-tree a search in a stance picks from (the standing ones when the

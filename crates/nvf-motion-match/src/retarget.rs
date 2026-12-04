@@ -282,6 +282,14 @@ impl LegRig {
         self.reach(pose, targets);
     }
 
+    /// The hips moved down by `drop` (model units), the legs with them (no IK).
+    pub fn shift_hips(&self, pose: &mut [(Vec3, Quat)], drop: f32) {
+        let w = self.world(pose);
+        let hips = self.out[self.hips];
+        let pr = self.parents[hips].map_or(Quat::IDENTITY, |p| w[p].1);
+        pose[hips].0 -= pr.inverse() * Vec3::new(0.0, 0.0, drop);
+    }
+
     /// Stride warping [engineering choice, as games do for speeds the capture lacks]:
     /// each foot moved along `forward` (model space) away from the hips by `stride - 1`
     /// of its distance along it, the legs bent (two-bone IK) to reach it, the foot turned

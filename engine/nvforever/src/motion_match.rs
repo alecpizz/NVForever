@@ -121,6 +121,13 @@ const LAND_HOLD_MOVING: f32 = 0.18;
 /// A take-off that never left the ground is given up after this long, seconds [design].
 const JUMP_GIVE_UP: f32 = 0.5;
 
+/// A jump on the move plays one of EMM's captured running jumps [design]: from this long
+/// before its take-off (the last strides and the push-off), where the speed is over this
+/// share of the run; the landing plays this long before matching resumes. Seconds.
+const RUN_JUMP_LEAD: f32 = 0.3;
+const RUN_JUMP_SHARE: f32 = 0.3;
+const RUN_LAND_HOLD: f32 = 0.3;
+
 /// Where a jump played by clips is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum JumpPhase {
@@ -132,6 +139,11 @@ enum JumpPhase {
     Air,
     /// Jump_Land, seconds so far.
     Land(f32),
+    /// One of EMM's running jumps ([`nvf_motion_match::database::JumpEvent`] by index)
+    /// playing up to its landing; whether the physics jump went, seconds since.
+    Run { event: usize, fired: bool, t: f32 },
+    /// Its landing playing, seconds so far.
+    RunLand(f32),
 }
 
 /// Past this share of a sprint's speed the sprint loop is matched, alone [design].
@@ -475,12 +487,56 @@ pub fn drive(
         mm.land = None;
         let air = mm.air;
         let was = mm.jump;
+        let sim_speed = mm.sim.v.length();
+        let run_speed = speeds.run;
+        let mut freeze = false;
         let i = &mut mm.instance;
         let next = match was {
             None if intent.jump && grounded => {
                 intent.jump = false;
-                i.play(&db, start, 0.0);
-                Some(JumpPhase::Windup(0.0))
+                let v = sim_speed;
+                let pick = (v > RUN_JUMP_SHARE * run_speed)
+                    .then(|| db.jumps.iter().enumerate().min_by(|a, b| (a.1.speed - v).abs().total_cmp(&(b.1.speed - v).abs())).map(|(k, _)| k))
+                    .flatten();
+                match pick {
+                    Some(event) => {
+                        let e = &db.jumps[event];
+                        i.play(&db, e.clip, (e.takeoff - RUN_JUMP_LEAD).max(0.0));
+                        Some(JumpPhase::Run { event, fired: false, t: 0.0 })
+                    }
+                    None => {
+                        i.play(&db, start, 0.0);
+                        Some(JumpPhase::Windup(0.0))
+                    }
+                }
+            }
+            Some(JumpPhase::Run { event, fired, t }) => {
+                let e = &db.jumps[event];
+                if fired && landed {
+                    if i.cur.time < e.land {
+                        i.play(&db, e.clip, e.land);
+                    }
+                    Some(JumpPhase::RunLand(0.0))
+                } else if !fired {
+                    let go = i.cur.time + dt >= e.takeoff;
+                    intent.jump = go;
+                    Some(JumpPhase::Run { event, fired: go, t: 0.0 })
+                } else if air < AIR_GRACE && t > JUMP_GIVE_UP {
+                    release = true;
+                    None
+                } else {
+                    // In the air longer than the capture: held on its last frame up.
+                    freeze = i.cur.time >= e.land - 1.0 / nvf_motion_match::SAMPLE_RATE;
+                    Some(JumpPhase::Run { event, fired, t: t + dt })
+                }
+            }
+            Some(JumpPhase::RunLand(t)) => {
+                if t >= RUN_LAND_HOLD {
+                    release = true;
+                    None
+                } else {
+                    Some(JumpPhase::RunLand(t + dt))
+                }
             }
             None if air >= AIR_GRACE => {
                 i.play(&db, looped, 0.0);
@@ -536,7 +592,7 @@ pub fn drive(
             info!("motion matching: jump {:?}", mm.jump);
         }
         mm.instance.hold = mm.jump.is_some();
-        if matches!(mm.jump, Some(JumpPhase::Windup(_))) {
+        if freeze || matches!(mm.jump, Some(JumpPhase::Windup(_))) {
             mm.instance.time_scale = 0.0;
         } else if mm.jump.is_some() {
             mm.instance.time_scale = 1.0;
@@ -658,10 +714,22 @@ pub fn drive(
             None => 0.0,
         };
         let sprint_drop = SPRINT_DROP * h * mm.sprint;
+        // A captured jump's own rise taken out (the physics lifts the body).
+        let lift = match mm.jump {
+            Some(JumpPhase::Run { event, .. }) => {
+                let e = &db.jumps[event];
+                let k = ((mm.instance.cur.time - e.takeoff) * nvf_motion_match::SAMPLE_RATE).round();
+                if k >= 0.0 { e.lift.get(k as usize).or(e.lift.last()).copied().unwrap_or(0.0) * h } else { 0.0 }
+            }
+            _ => 0.0,
+        };
         let MotionMatching { pose, drop, stride, .. } = &mut *mm;
         // Longer strides first, then the hips lowered over the feet where they are.
         legs.warp_stride(pose, Vec3::Y, *stride);
         legs.lower_hips(pose, *drop + dip + windup + sprint_drop);
+        if lift > 0.0 {
+            legs.shift_hips(pose, lift);
+        }
     }
     mm.log_in -= dt;
     if mm.log_in <= 0.0 {
