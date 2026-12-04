@@ -85,7 +85,19 @@ pub struct MotionMatching {
     land: Option<(f32, f32)>,
     /// With the weapon out the legs turn after the aim: how far they lag behind it.
     leg_yaw: f32,
+    /// A jump winding up: seconds since the key, the physics jump held back until
+    /// `JUMP_WINDUP` while the hips dip.
+    windup: Option<f32>,
 }
+
+/// A jump's wind-up: the hips dip this long before the feet leave the ground, seconds,
+/// and this deep, as a share of the hips' height [design: an anticipation short enough
+/// not to make the jump feel late].
+const JUMP_WINDUP: f32 = 0.1;
+const JUMP_DIP: f32 = 0.15;
+/// A full sprint plays the clips this much faster for each step of speed over the run
+/// (the captures' fastest runs are slower than a sprint) [design].
+const SPRINT_PLAYBACK: f32 = 0.7;
 
 /// The crouch's hips, lowered below the crouched clips' by this share of the standing
 /// height (100STYLE's crouches keep the hips at 91-94 % of standing, the game's sneak
@@ -172,7 +184,7 @@ fn spring_h(h: f32, w: f32, goal: f32, halflife: f32, t: f32) -> (f32, f32) {
 
 impl Default for MotionMatching {
     fn default() -> Self {
-        MotionMatching { on: false, load: Load::Idle, instance: Instance::new(), active: false, pose: Vec::new(), body_scale: 1.0, log_in: 0.0, moved: 0.0, gizmos: true, target: Vec2::ZERO, sim: Sim::default(), simulated: true, weight: 0.0, strafing: false, air: 0.0, stance: nvf_motion_match::Stance::Stand, drop: 0.0, drop_v: 0.0, land: None, leg_yaw: 0.0 }
+        MotionMatching { on: false, load: Load::Idle, instance: Instance::new(), active: false, pose: Vec::new(), body_scale: 1.0, log_in: 0.0, moved: 0.0, gizmos: true, target: Vec2::ZERO, sim: Sim::default(), simulated: true, weight: 0.0, strafing: false, air: 0.0, stance: nvf_motion_match::Stance::Stand, drop: 0.0, drop_v: 0.0, land: None, leg_yaw: 0.0, windup: None }
     }
 }
 
@@ -322,10 +334,11 @@ pub fn drive(
     mut root: ResMut<RootMotion>,
     mut player: ResMut<Player>,
     mut control: ResMut<PlayerControl>,
-    intent: Res<MoveIntent>,
+    mut intent: ResMut<MoveIntent>,
     speeds: Res<MoveSpeeds>,
     phys: Res<PhysState>,
     seat: Res<nvf_play::furniture::PlayerSeat>,
+    sprinting: (Option<Res<nvf_play::stance::StanceMotion>>, Option<Res<nvf_play::sprint::SprintTuning>>),
 ) {
     let dt = time.delta_secs();
     let db = if mm.on { mm.db() } else { None };
@@ -347,6 +360,7 @@ pub fn drive(
             info!("motion matching: hands the player back to the game's clips");
         }
         mm.active = false;
+        mm.windup = None;
         // The last matched pose fades out (held where it was).
         mm.weight = (mm.weight - dt / FADE).max(0.0);
         *root = RootMotion::default();
@@ -376,7 +390,29 @@ pub fn drive(
     let push = Vec2::new(intent.right, intent.forward);
     let run = speeds.run * if mm.simulated { RUN_SHARE } else { 1.0 };
     let crouch = if sneaking { CROUCH_SHARE } else { 1.0 };
-    let speed = (if intent.walk { speeds.walk } else { run }) * crouch * push.length().min(1.0);
+    // Sprint (`nvf_play::sprint`): from the gait's speed to a multiple of the run's, by its
+    // eased share; the clips play faster with it.
+    let (sprint_share, sprint_speed) = sprinting.0.as_deref().zip(sprinting.1.as_deref()).map_or((0.0, 1.0), |(s, t)| (s.sprint_share.clamp(0.0, 1.0), t.speed));
+    let gait = (if intent.walk { speeds.walk } else { run }) * crouch;
+    let gait = gait + sprint_share * (run * sprint_speed - gait);
+    let speed = gait * push.length().min(1.0);
+    mm.instance.time_scale = 1.0 + SPRINT_PLAYBACK * sprint_share * (sprint_speed - 1.0).max(0.0);
+    // A jump winds up: the key held back while the hips dip, then let through.
+    match mm.windup {
+        None if intent.jump && grounded => {
+            intent.jump = false;
+            mm.windup = Some(0.0);
+        }
+        Some(t) if t + dt >= JUMP_WINDUP => {
+            intent.jump = true;
+            mm.windup = None;
+        }
+        Some(t) => {
+            intent.jump = false;
+            mm.windup = Some(t + dt);
+        }
+        None => {}
+    }
     let stance = if sneaking {
         nvf_motion_match::Stance::Crouch
     } else if strafing && !db.aim_frames.is_empty() {
@@ -459,6 +495,11 @@ pub fn drive(
         let h = legs.hips_height;
         let want = if sneaking { CROUCH_DROP * h } else { 0.0 };
         (mm.drop, mm.drop_v) = spring_f(mm.drop, mm.drop_v, want, DROP_HALFLIFE, dt);
+        // The wind-up's dip, eased in over it.
+        let windup = mm.windup.map_or(0.0, |t| {
+            let x = (t / JUMP_WINDUP).clamp(0.0, 1.0);
+            JUMP_DIP * h * x * x * (3.0 - 2.0 * x)
+        });
         let dip = match mm.land {
             Some((t, depth)) => {
                 let x = t / LAND_PEAK;
@@ -468,7 +509,7 @@ pub fn drive(
             None => 0.0,
         };
         let MotionMatching { pose, drop, .. } = &mut *mm;
-        legs.lower_hips(pose, *drop + dip);
+        legs.lower_hips(pose, *drop + dip + windup);
     }
     mm.log_in -= dt;
     if mm.log_in <= 0.0 {
@@ -476,9 +517,10 @@ pub fn drive(
         let i = &mm.instance;
         let v = Vec2::from(root.velocity).length();
         info!(
-            "motion matching: clip {} at {:.1} s, {:.0} units a second, heading {:.0}°, cost {:.2} over {} frames, {} jumps, {:.0} units moved{}",
+            "motion matching: clip {} at {:.1} s ×{:.2}, {:.0} units a second, heading {:.0}°, cost {:.2} over {} frames, {} jumps, {:.0} units moved{}",
             i.clip_name(&db),
             i.cur.time,
+            i.time_scale,
             v,
             player.heading.to_degrees(),
             i.last_cost,

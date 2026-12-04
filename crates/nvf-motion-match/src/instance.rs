@@ -65,6 +65,8 @@ pub struct Instance {
     pub brute_force: bool,
     /// Seconds between searches (the gem's 1 / 5 Hz).
     pub search_interval: f32,
+    /// How fast the clips play (1: as captured; more for a sprint faster than any take).
+    pub time_scale: f32,
     /// Inertialization in place of the crossfade: on a jump the old pose's difference
     /// from the new one is kept as an offset that decays with this half-life (seconds);
     /// `None`: the gem's crossfade over a search interval.
@@ -96,6 +98,7 @@ impl Instance {
             switches: 0,
             brute_force: false,
             search_interval: 1.0 / SEARCH_FREQUENCY,
+            time_scale: 1.0,
             inertial_halflife: None,
             offsets: Vec::new(),
             last_out: Vec::new(),
@@ -127,9 +130,10 @@ impl Instance {
         let dur = |p: &Playing| db.clips[p.clip].duration;
         // The clips play on, holding at their last frame.
         let cur_from = self.cur.time;
-        let mut cur_to = (self.cur.time + dt).min(dur(&self.cur));
+        let clip_dt = dt * self.time_scale.max(0.0);
+        let mut cur_to = (self.cur.time + clip_dt).min(dur(&self.cur));
         let prev_from = self.prev.time;
-        let prev_to = (self.prev.time + dt).min(dur(&self.prev));
+        let prev_to = (self.prev.time + clip_dt).min(dur(&self.prev));
         self.prev.time = prev_to;
         self.since_search += dt;
         let interval = self.search_interval;
