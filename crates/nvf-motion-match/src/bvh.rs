@@ -190,6 +190,7 @@ struct Frame {
     q: Quat,
     scale: f32,
     hips_forward: Vec3,
+    chest_forward: Vec3,
     idx: Vec<usize>,
 }
 
@@ -217,7 +218,8 @@ impl Frame {
         }
         let scale = rin_hips / hips;
         let hips_forward = rest[idx[1]].1.inverse() * forward;
-        Ok(Frame { axes, q, scale, hips_forward, idx })
+        let chest_forward = rest[idx[8]].1.inverse() * forward;
+        Ok(Frame { axes, q, scale, hips_forward, chest_forward, idx })
     }
 
     fn joint(&self, w: (Vec3, Quat), floor: f32) -> Joint {
@@ -245,7 +247,9 @@ fn smooth(v: &[f32], sigma: f32) -> Vec<f32> {
 /// Read a BVH clip into Rin's joints at [`crate::SAMPLE_RATE`]: the file's frames
 /// `cut` (start and stop, the dataset's Frame_Cuts.csv), else all but `TRIM` seconds at
 /// each end (the T-poses and the walk to the mark). `rin_hips`: Rin's hips' height.
-pub fn load_clip(path: &Path, rin_hips: f32, cut: Option<(usize, usize)>) -> Result<(SourceClip, SourceRest), String> {
+/// `chest`: the root faces where the chest does, not the hips (a rifle held: the hips
+/// turn aside, the chest faces the aim).
+pub fn load_clip(path: &Path, rin_hips: f32, cut: Option<(usize, usize)>, chest: bool) -> Result<(SourceClip, SourceRest), String> {
     let trim = TRIM;
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let b = parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -283,7 +287,7 @@ pub fn load_clip(path: &Path, rin_hips: f32, cut: Option<(usize, usize)>) -> Res
     let xs: Vec<f32> = samples.iter().map(|s| s[1].pos.x).collect();
     let ys: Vec<f32> = samples.iter().map(|s| s[1].pos.y).collect();
     let fwd: Vec<Vec2> = samples.iter().map(|s| {
-        let g = s[1].rot * (f.axes * f.hips_forward);
+        let g = if chest { s[8].rot * (f.axes * f.chest_forward) } else { s[1].rot * (f.axes * f.hips_forward) };
         Vec2::new(g.x, g.y).normalize_or_zero()
     }).collect();
     let (xs, ys) = (smooth(&xs, sigma), smooth(&ys, sigma));

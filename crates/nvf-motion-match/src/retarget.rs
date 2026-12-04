@@ -209,6 +209,105 @@ impl Retarget {
     pub fn clip(&self, clip: &SourceClip) -> Vec<Vec<(Vec3, Quat)>> {
         clip.samples.iter().map(|s| self.pose(s)).collect()
     }
+    /// The legs' rig for lowering the hips on a pose of `out` bones ([`LegRig`]); `None`
+    /// when the skeleton lacks a leg bone.
+    pub fn leg_rig(&self) -> Option<LegRig> {
+        let k = |n: &str| self.skel.index(n).and_then(|i| self.out.iter().position(|&o| o == i));
+        let leg = |s: &str| Some([k(&format!("Bip01 {s} Thigh"))?, k(&format!("Bip01 {s} Calf"))?, k(&format!("Bip01 {s} Foot"))?]);
+        let tw = self.skel.bind.clone().unwrap_or_else(|| self.skel.rest_world());
+        let pelvis = self.skel.index("Bip01 Pelvis")?;
+        Some(LegRig {
+            parents: self.skel.parents.clone(),
+            rest: self.skel.rest.clone(),
+            out: self.out.clone(),
+            hips: k("Bip01 NonAccum").or_else(|| k("Bip01 Pelvis"))?,
+            legs: [leg("L")?, leg("R")?],
+            hips_height: tw[pelvis].0.z,
+        })
+    }
+}
+
+/// What lowering the hips needs: the skeleton's chain, and where the hips and each leg's
+/// thigh, calf and foot are among a pose's bones (`Retarget::out`).
+#[derive(Debug, Clone)]
+pub struct LegRig {
+    parents: Vec<Option<usize>>,
+    rest: Vec<(Vec3, Quat)>,
+    out: Vec<usize>,
+    hips: usize,
+    legs: [[usize; 3]; 2],
+    /// The hips' height standing (bind pose), target units.
+    pub hips_height: f32,
+}
+
+impl LegRig {
+    /// The skeleton nodes of the feet and of the hips.
+    pub fn feet_and_hips(&self) -> ([usize; 2], usize) {
+        ([self.out[self.legs[0][2]], self.out[self.legs[1][2]]], self.out[self.hips])
+    }
+}
+
+impl LegRig {
+    /// Model-space transforms of every skeleton node for a pose of `out` bones (the rest
+    /// pose elsewhere).
+    pub fn world(&self, pose: &[(Vec3, Quat)]) -> Vec<(Vec3, Quat)> {
+        let mut w = vec![(Vec3::ZERO, Quat::IDENTITY); self.parents.len()];
+        let mut k = 0;
+        for i in 1..self.parents.len() {
+            let (pt, pr) = self.parents[i].map_or((Vec3::ZERO, Quat::IDENTITY), |p| w[p]);
+            let (lt, lr) = if self.out.get(k) == Some(&i) {
+                k += 1;
+                pose[k - 1]
+            } else {
+                self.rest[i]
+            };
+            w[i] = (pt + pr * lt, (pr * lr).normalize());
+        }
+        w
+    }
+
+    /// Lower the hips by `drop` (target units) and bend the legs so each foot stays where
+    /// it was, turned as it was (two-bone IK) [engineering choice: a crouch deeper than
+    /// the capture's, and a landing's give].
+    pub fn lower_hips(&self, pose: &mut [(Vec3, Quat)], drop: f32) {
+        if drop.abs() < 1e-3 {
+            return;
+        }
+        let before = self.world(pose);
+        let hips = self.out[self.hips];
+        let pr = self.parents[hips].map_or(Quat::IDENTITY, |p| before[p].1);
+        pose[self.hips].0 -= pr.inverse() * Vec3::new(0.0, 0.0, drop);
+        let mut w = self.world(pose);
+        for [ta, tb, tc] in self.legs {
+            let (ia, ib, ic) = (self.out[ta], self.out[tb], self.out[tc]);
+            let (a, b, c, t) = (w[ia].0, w[ib].0, w[ic].0, before[ic].0);
+            let (lab, lcb) = ((b - a).length(), (b - c).length());
+            if lab < 1e-3 || lcb < 1e-3 {
+                continue;
+            }
+            let lat = (t - a).length().clamp(1e-3, lab + lcb - 1e-3);
+            let ang = |x: Vec3, y: Vec3| x.normalize_or_zero().dot(y.normalize_or_zero()).clamp(-1.0, 1.0).acos();
+            let ac_ab_0 = ang(c - a, b - a);
+            let ba_bc_0 = ang(a - b, c - b);
+            let ac_at_0 = ang(c - a, t - a);
+            let ac_ab_1 = ((lcb * lcb - lab * lab - lat * lat) / (-2.0 * lab * lat)).clamp(-1.0, 1.0).acos();
+            let ba_bc_1 = ((lat * lat - lab * lab - lcb * lcb) / (-2.0 * lab * lcb)).clamp(-1.0, 1.0).acos();
+            let axis0 = (c - a).cross(b - a).normalize_or_zero();
+            if axis0 == Vec3::ZERO {
+                continue;
+            }
+            let axis1 = (c - a).cross(t - a).normalize_or_zero();
+            let (a_gr, b_gr) = (w[ia].1, w[ib].1);
+            let r0 = Quat::from_axis_angle(a_gr.inverse() * axis0, ac_ab_1 - ac_ab_0);
+            let r1 = Quat::from_axis_angle(b_gr.inverse() * axis0, ba_bc_1 - ba_bc_0);
+            let r2 = if axis1 == Vec3::ZERO { Quat::IDENTITY } else { Quat::from_axis_angle(a_gr.inverse() * axis1, ac_at_0) };
+            pose[ta].1 = (pose[ta].1 * r0 * r2).normalize();
+            pose[tb].1 = (pose[tb].1 * r1).normalize();
+            // The foot keeps its turn in the model.
+            w = self.world(pose);
+            pose[tc].1 = (w[ib].1.inverse() * before[ic].1).normalize();
+        }
+    }
 }
 
 #[cfg(test)]

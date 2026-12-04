@@ -1,8 +1,8 @@
 //! Build the database from O3DE's assets and drive a character through a scripted run:
 //! `cargo run --release -p nvf-motion-match --example simulate -- <o3de checkout or assets>`.
-use glam::{Quat, Vec2, Vec3};
+use glam::{Quat, Vec3};
 use nvf_motion_match::retarget::{TargetSkeleton, RIN_TO_BIP01};
-use nvf_motion_match::{source, Database, Goal, Instance};
+use nvf_motion_match::{source, Database};
 use std::path::PathBuf;
 
 /// A Bip01-named skeleton in the source's own rest pose (centimetres): the retarget is
@@ -50,6 +50,22 @@ fn main() {
     let t0 = std::time::Instant::now();
     let db = Database::load_with(&assets, Some(&styles), &skel, Default::default()).unwrap();
     println!("{} clips, {} standing frames, {} crouched, {:.2} s, scale {:.3}", db.clips.len(), db.frames.len(), db.crouch_frames.len(), t0.elapsed().as_secs_f32(), db.scale);
+    if let Some(rig) = &db.legs {
+        let ([lf, rf], hips) = rig.feet_and_hips();
+        for c in db.clips.iter().filter(|c| c.name.starts_with("Crouched_FW") || c.name == "Walk1") {
+            let mut worst = 0.0f32;
+            let mut dropped = 0.0f32;
+            for p in c.pose.iter().step_by(7) {
+                let before = rig.world(p);
+                let mut q = p.clone();
+                rig.lower_hips(&mut q, 0.2 * rig.hips_height);
+                let after = rig.world(&q);
+                worst = worst.max((after[lf].0 - before[lf].0).length()).max((after[rf].0 - before[rf].0).length());
+                dropped = dropped.max(before[hips].0.z - after[hips].0.z);
+            }
+            println!("IK {}: hips dropped {dropped:.1} of {:.1}, feet moved at most {worst:.2}", c.name, rig.hips_height);
+        }
+    }
     for c in &db.clips {
         // The root's mean move in its own frame, and the pelvis height, over the clip.
         let n = c.len.saturating_sub(1).max(1);

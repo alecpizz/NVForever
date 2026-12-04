@@ -77,6 +77,36 @@ pub struct MotionMatching {
     /// Seconds off the ground (a bump leaves it for a frame or two).
     air: f32,
     stance: nvf_motion_match::Stance,
+    /// The hips lowered below the clip's (target units), springing to the crouch's depth
+    /// or to none, and its rate.
+    drop: f32,
+    drop_v: f32,
+    /// A landing's give: seconds since the feet came down, and how deep it goes.
+    land: Option<(f32, f32)>,
+    /// With the weapon out the legs turn after the aim: how far they lag behind it.
+    leg_yaw: f32,
+}
+
+/// The crouch's hips, lowered below the crouched clips' by this share of the standing
+/// height (100STYLE's crouches keep the hips at 91-94 % of standing, the game's sneak
+/// goes lower) [design].
+const CROUCH_DROP: f32 = 0.22;
+/// How fast the hips go down and up, seconds [design].
+const DROP_HALFLIFE: f32 = 0.12;
+/// A landing: the give peaks this long after the feet come down, seconds [design] ...
+const LAND_PEAK: f32 = 0.09;
+/// ... and goes this deep for each second of the fall, as a share of the hips' height,
+/// within these bounds [design].
+const LAND_PER_SECOND: f32 = 0.25;
+const LAND_DEPTH: (f32, f32) = (0.05, 0.3);
+
+/// A critically damped spring on a value towards a goal, `t` seconds on.
+fn spring_f(x: f32, v: f32, goal: f32, halflife: f32, t: f32) -> (f32, f32) {
+    let y = damping(halflife);
+    let j0 = x - goal;
+    let j1 = v + j0 * y;
+    let e = (-y * t).exp();
+    (goal + e * (j0 + j1 * t), e * (v - j1 * y * t))
 }
 
 /// Seconds off the ground before the game's clips take over (a jump or a fall, not a
@@ -142,7 +172,7 @@ fn spring_h(h: f32, w: f32, goal: f32, halflife: f32, t: f32) -> (f32, f32) {
 
 impl Default for MotionMatching {
     fn default() -> Self {
-        MotionMatching { on: false, load: Load::Idle, instance: Instance::new(), active: false, pose: Vec::new(), body_scale: 1.0, log_in: 0.0, moved: 0.0, gizmos: true, target: Vec2::ZERO, sim: Sim::default(), simulated: true, weight: 0.0, strafing: false, air: 0.0, stance: nvf_motion_match::Stance::Stand }
+        MotionMatching { on: false, load: Load::Idle, instance: Instance::new(), active: false, pose: Vec::new(), body_scale: 1.0, log_in: 0.0, moved: 0.0, gizmos: true, target: Vec2::ZERO, sim: Sim::default(), simulated: true, weight: 0.0, strafing: false, air: 0.0, stance: nvf_motion_match::Stance::Stand, drop: 0.0, drop_v: 0.0, land: None, leg_yaw: 0.0 }
     }
 }
 
@@ -260,11 +290,12 @@ impl MotionMatching {
                 (t, r)
             } else if Some(k) == non_accum {
                 // The game's hip turn (the spine hangs on it), the match's bob.
-                (t, l.rotation)
+                (Quat::from_rotation_z(-self.leg_yaw) * t, l.rotation)
             } else if n == "Bip01 Pelvis" {
                 match (non_accum.map(|k| self.pose[k].1), game_hips) {
                     (Some(mm), Some(game)) => {
-                        let d = game.inverse() * mm;
+                        // The legs lag behind the aim by `leg_yaw`.
+                        let d = game.inverse() * Quat::from_rotation_z(-self.leg_yaw) * mm;
                         (d * t, (d * r).normalize())
                     }
                     _ => (t, r),
@@ -301,7 +332,12 @@ pub fn drive(
     let c = &*control;
     let grounded = phys.player.as_ref().is_some_and(|p| p.grounded);
     let swimming = phys.player.as_ref().is_some_and(|p| p.swimming);
+    let fell = mm.air;
     mm.air = if grounded { 0.0 } else { mm.air + dt };
+    if grounded && fell >= AIR_GRACE {
+        // The feet came down after a jump or a fall: the hips give.
+        mm.land = Some((0.0, (fell * LAND_PER_SECOND).clamp(LAND_DEPTH.0, LAND_DEPTH.1)));
+    }
     let ground = !swimming && phys.player.is_some() && mm.air < AIR_GRACE;
     let sneaking = c.sneak || intent.sneak;
     let crouch_ok = db.as_ref().is_some_and(|d| !d.crouch_frames.is_empty());
@@ -341,10 +377,16 @@ pub fn drive(
     let run = speeds.run * if mm.simulated { RUN_SHARE } else { 1.0 };
     let crouch = if sneaking { CROUCH_SHARE } else { 1.0 };
     let speed = (if intent.walk { speeds.walk } else { run }) * crouch * push.length().min(1.0);
-    let stance = if sneaking { nvf_motion_match::Stance::Crouch } else { nvf_motion_match::Stance::Stand };
+    let stance = if sneaking {
+        nvf_motion_match::Stance::Crouch
+    } else if strafing && !db.aim_frames.is_empty() {
+        nvf_motion_match::Stance::Aim
+    } else {
+        nvf_motion_match::Stance::Stand
+    };
     let stance_changed = stance != mm.stance;
     if stance_changed {
-        info!("motion matching: {}", if sneaking { "crouched clips (sneaking)" } else { "standing clips" });
+        info!("motion matching: {:?} clips", stance);
         mm.stance = stance;
     }
     let way = camera + intent.right.atan2(intent.forward);
@@ -366,13 +408,14 @@ pub fn drive(
         let future = std::array::from_fn(|i| {
             let t = i as f32 * nvf_motion_match::trajectory::FUTURE_TIME / (n - 1) as f32;
             let (x, _, _) = spring_v(s.x, s.v, s.a, goal_v, VELOCITY_HALFLIFE, t);
-            let (h, _) = if strafing { (player.heading, 0.0) } else { spring_h(s.h, s.w, goal_h, TURN_HALFLIFE, t) };
+            let (h, _) = spring_h(s.h, s.w, goal_h, TURN_HALFLIFE, t);
             nvf_motion_match::trajectory::ControlPoint { pos: x / k, facing: nvf_motion_match::forward(h) }
         });
         let (x, v, a) = spring_v(s.x, s.v, s.a, goal_v, VELOCITY_HALFLIFE, dt);
-        let (h, w) = if strafing { (player.heading, 0.0) } else { spring_h(s.h, s.w, goal_h, TURN_HALFLIFE, dt) };
+        let (h, w) = spring_h(s.h, s.w, goal_h, TURN_HALFLIFE, dt);
         let goal = Goal { target, face: face_dir, dead_zone: DEAD_ZONE_METRES / db.metres, future: Some(future), force_search: force, stance };
-        step = mm.instance.update(&db, dt, pos, player.heading, goal);
+        // Strafing, the legs' heading is the matcher's (they turn after the aim).
+        step = mm.instance.update(&db, dt, pos, if strafing { s.h } else { player.heading }, goal);
         (s.v, s.a, s.w) = (v, a, w);
         if force {
             (s.goal_v, s.goal_h) = (goal_v, goal_h);
@@ -388,8 +431,10 @@ pub fn drive(
             if control.orbit.free {
                 control.orbit.yaw = nvf_play::control::wrap_angle(control.orbit.yaw - turn);
             }
+            mm.leg_yaw = 0.0;
         } else {
-            s.h = player.heading;
+            s.h = h.rem_euclid(std::f32::consts::TAU);
+            mm.leg_yaw = nvf_play::control::wrap_angle(s.h - player.heading);
         }
         mm.sim = s;
         mm.moved += moved.length();
@@ -410,6 +455,21 @@ pub fn drive(
     let _ = step;
     let MotionMatching { instance, pose, .. } = &mut *mm;
     instance.pose(&db, pose);
+    if let Some(legs) = &db.legs {
+        let h = legs.hips_height;
+        let want = if sneaking { CROUCH_DROP * h } else { 0.0 };
+        (mm.drop, mm.drop_v) = spring_f(mm.drop, mm.drop_v, want, DROP_HALFLIFE, dt);
+        let dip = match mm.land {
+            Some((t, depth)) => {
+                let x = t / LAND_PEAK;
+                mm.land = (x < 8.0).then_some((t + dt, depth));
+                depth * h * x * (1.0 - x).exp()
+            }
+            None => 0.0,
+        };
+        let MotionMatching { pose, drop, .. } = &mut *mm;
+        legs.lower_hips(pose, *drop + dip);
+    }
     mm.log_in -= dt;
     if mm.log_in <= 0.0 {
         mm.log_in = 1.0;

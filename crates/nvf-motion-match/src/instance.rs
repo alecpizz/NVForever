@@ -186,7 +186,7 @@ impl Instance {
     /// The lowest-cost row for the query (`FindLowestCostFrameIndex`): the KD-tree's
     /// frames near the pose, each weighed in full; none in a clip's last second.
     fn search(&mut self, db: &Database, now: f32, pos: Vec2, heading: f32, stance: crate::Stance) -> Option<usize> {
-        let (frames, kd) = if stance == crate::Stance::Crouch && !db.crouch_frames.is_empty() { (&db.crouch_frames, &db.crouch_kd) } else { (&db.frames, &db.kd) };
+        let (frames, kd) = db.set(stance);
         // The pose part is the playing clip's at the new time (the gem samples it there).
         let row = db.row_at(self.cur.clip, now);
         self.query_vec.copy_from_slice(db.row(row));

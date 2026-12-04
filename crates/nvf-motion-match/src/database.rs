@@ -74,6 +74,8 @@ pub enum Stance {
     #[default]
     Stand,
     Crouch,
+    /// The weapon out, standing (100STYLE's Swat: "as if holding a rifle").
+    Aim,
 }
 
 /// One clip to build from, with its retarget and stance.
@@ -85,7 +87,7 @@ pub struct Input<'a> {
 
 /// 100STYLE's styles loaded: each style's moves, and the stance it is matched in.
 pub const STYLE_MOVES: [&str; 8] = ["FW", "BW", "SW", "FR", "BR", "SR", "ID", "TR1"];
-pub const STYLES: [(&str, Stance); 2] = [("Neutral", Stance::Stand), ("Crouched", Stance::Crouch)];
+pub const STYLES: [(&str, Stance); 3] = [("Neutral", Stance::Stand), ("Crouched", Stance::Crouch), ("Swat", Stance::Aim)];
 
 impl ClipData {
     /// The root at a time (between samples by blending).
@@ -130,6 +132,11 @@ pub struct Database {
     /// The same for the crouched clips (empty without any).
     pub crouch_frames: Vec<u32>,
     pub crouch_kd: KdTree,
+    /// The same for the weapon-out clips.
+    pub aim_frames: Vec<u32>,
+    pub aim_kd: KdTree,
+    /// Lowering the hips on a pose (none when the skeleton lacks a leg bone).
+    pub legs: Option<crate::retarget::LegRig>,
     /// The skeleton bones a pose writes, parents first.
     pub bones: Vec<usize>,
     /// Target units per source centimetre.
@@ -180,7 +187,7 @@ impl Database {
                 .par_iter()
                 .map(|(p, stance)| {
                     let key = p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-                    let (clip, rest) = crate::bvh::load_clip(p, rin_hips, cuts.get(&key).copied())?;
+                    let (clip, rest) = crate::bvh::load_clip(p, rin_hips, cuts.get(&key).copied(), *stance == Stance::Aim)?;
                     let rt = Retarget::new(skel, &rest, &crate::retarget::RIN_TO_BIP01)?;
                     Ok((clip, rt, *stance))
                 })
@@ -231,12 +238,17 @@ impl Database {
         let mut row_clip = Vec::with_capacity(rows);
         let mut frames = Vec::new();
         let mut crouch_frames = Vec::new();
+        let mut aim_frames = Vec::new();
         let mut data = Vec::with_capacity(clips.len());
         for (k, (d, f)) in built.into_iter().enumerate() {
             features.extend_from_slice(&f);
             row_clip.extend(std::iter::repeat_n(k as u16, d.len));
             let discard = &clips[k].discard;
-            let set = if d.stance == Stance::Crouch { &mut crouch_frames } else { &mut frames };
+            let set = match d.stance {
+                Stance::Crouch => &mut crouch_frames,
+                Stance::Aim => &mut aim_frames,
+                Stance::Stand => &mut frames,
+            };
             set.extend((0..d.len).filter(|&i| {
                 let t = i as f32 / SAMPLE_RATE;
                 !discard.iter().any(|&(a, b)| t >= a && t <= b)
@@ -245,7 +257,19 @@ impl Database {
         }
         let kd = KdTree::build(&frames, COLUMNS - KD_FROM, settings.max_depth, settings.min_frames, |r, d| features[r as usize * COLUMNS + KD_FROM + d]);
         let crouch_kd = KdTree::build(&crouch_frames, COLUMNS - KD_FROM, settings.max_depth, settings.min_frames, |r, d| features[r as usize * COLUMNS + KD_FROM + d]);
-        Database { clips: data, features, row_clip, frames, kd, crouch_frames, crouch_kd, bones: retarget.out.clone(), scale, metres, missing: retarget.missing().to_vec() }
+        let aim_kd = KdTree::build(&aim_frames, COLUMNS - KD_FROM, settings.max_depth, settings.min_frames, |r, d| features[r as usize * COLUMNS + KD_FROM + d]);
+        let legs = retarget.leg_rig();
+        Database { clips: data, features, row_clip, frames, kd, crouch_frames, crouch_kd, aim_frames, aim_kd, legs, bones: retarget.out.clone(), scale, metres, missing: retarget.missing().to_vec() }
+    }
+
+    /// The frames and KD-tree a search in a stance picks from (the standing ones when the
+    /// stance has none).
+    pub fn set(&self, stance: Stance) -> (&[u32], &KdTree) {
+        match stance {
+            Stance::Crouch if !self.crouch_frames.is_empty() => (&self.crouch_frames, &self.crouch_kd),
+            Stance::Aim if !self.aim_frames.is_empty() => (&self.aim_frames, &self.aim_kd),
+            _ => (&self.frames, &self.kd),
+        }
     }
 
     pub fn row(&self, r: usize) -> &[f32] {
