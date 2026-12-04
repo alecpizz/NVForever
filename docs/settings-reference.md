@@ -2212,8 +2212,11 @@ brightness, beam and shadows), on their body, and see it change as they change t
   and the matched clip's root moves and turns the player; the camera stays detached. The
   capture is not shipped: point `NVF_MOTION_MATCH_DATA` at a folder holding the gem's
   `Animations/*.fbx` (or an O3DE checkout), else it is looked for in `motion-matching` in
-  NVForever's home. Drawing the weapon, jumping, swimming or first person hand the player
-  back to the original's clips. Not in the original.
+  NVForever's home. 100STYLE's Neutral and Crouched styles (Ian Mason's dataset, CC BY
+  4.0) join them when found (`NVF_MOTION_MATCH_STYLES`, else a `100STYLE` folder beside
+  the capture): sidesteps and backwards steps, and crouched clips matched while sneaking.
+  With the weapon out the legs are matched under the game's upper body; jumping, swimming
+  or first person hand the player back to the original's clips. Not in the original.
 - Command-line switches: `--motion-matching`
 - More: `crates/nvf-motion-match/src/lib.rs`
 - Registered in `engine/nvforever/src/settings.rs` (driven by `engine/nvforever/src/motion_match.rs`)

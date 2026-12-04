@@ -64,7 +64,28 @@ pub struct ClipData {
     pub root: Vec<(Vec2, f32)>,
     /// The pose of each sample: local transforms of [`Database::bones`].
     pub pose: Vec<Vec<(Vec3, Quat)>>,
+    /// The stance it is matched in.
+    pub stance: Stance,
 }
+
+/// Which clips a search may pick: the standing ones, or the crouched ones (sneaking).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Stance {
+    #[default]
+    Stand,
+    Crouch,
+}
+
+/// One clip to build from, with its retarget and stance.
+pub struct Input<'a> {
+    pub clip: SourceClip,
+    pub retarget: &'a Retarget,
+    pub stance: Stance,
+}
+
+/// 100STYLE's styles loaded: each style's moves, and the stance it is matched in.
+pub const STYLE_MOVES: [&str; 8] = ["FW", "BW", "SW", "FR", "BR", "SR", "ID", "TR1"];
+pub const STYLES: [(&str, Stance); 2] = [("Neutral", Stance::Stand), ("Crouched", Stance::Crouch)];
 
 impl ClipData {
     /// The root at a time (between samples by blending).
@@ -103,9 +124,12 @@ pub struct Database {
     pub features: Vec<f32>,
     /// The clip of each row.
     pub row_clip: Vec<u16>,
-    /// The rows a search may pick (samples outside the discard ranges).
+    /// The rows a search may pick (samples outside the discard ranges), standing.
     pub frames: Vec<u32>,
     pub kd: KdTree,
+    /// The same for the crouched clips (empty without any).
+    pub crouch_frames: Vec<u32>,
+    pub crouch_kd: KdTree,
     /// The skeleton bones a pose writes, parents first.
     pub bones: Vec<usize>,
     /// Target units per source centimetre.
@@ -121,33 +145,81 @@ impl Database {
     /// Load the gem's controllable-character clips from `assets` and build the database
     /// for `skel`.
     pub fn load(assets: &Path, skel: &TargetSkeleton, settings: BuildSettings) -> Result<Database, String> {
+        Database::load_with(assets, None, skel, settings)
+    }
+
+    /// The gem's clips, and 100STYLE's ([`STYLES`]) from `styles` (a folder holding the
+    /// `<Style>_<Move>.bvh` files, searched below it) when given.
+    pub fn load_with(assets: &Path, styles: Option<&Path>, skel: &TargetSkeleton, settings: BuildSettings) -> Result<Database, String> {
+        use rayon::prelude::*;
         let clips = source::load_clips(assets, &crate::CONTROLLABLE_CLIPS)?;
         let first = assets.join("Animations").join(format!("{}.fbx", crate::CONTROLLABLE_CLIPS[0]));
         let rest = source::load_rest(&first)?;
         let retarget = Retarget::new(skel, &rest, &crate::retarget::RIN_TO_BIP01)?;
-        Ok(Database::build(&clips, &retarget, settings))
+        let rin_hips = rest.joints[source::PELVIS].pos.z - rest.joints[source::ROOT].pos.z;
+        let mut bvh = Vec::new();
+        if let Some(dir) = styles {
+            let files = crate::bvh::find_files(dir);
+            let wanted: Vec<(std::path::PathBuf, Stance)> = STYLES
+                .iter()
+                .flat_map(|&(style, stance)| STYLE_MOVES.iter().map(move |m| (format!("{style}_{m}.bvh"), stance)))
+                .filter_map(|(name, stance)| files.iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(&name))).map(|p| (p.clone(), stance)))
+                .collect();
+            if wanted.is_empty() {
+                return Err(format!("no 100STYLE clips under {}", dir.display()));
+            }
+            let cuts = files
+                .iter()
+                .filter_map(|p| p.parent())
+                .flat_map(|d| [d.join("Frame_Cuts.csv"), d.join("..").join("Frame_Cuts.csv")])
+                .chain([dir.join("Frame_Cuts.csv"), dir.join("100STYLE").join("Frame_Cuts.csv")])
+                .find_map(|p| std::fs::read_to_string(p).ok())
+                .map(|t| crate::bvh::frame_cuts(&t))
+                .unwrap_or_default();
+            bvh = wanted
+                .par_iter()
+                .map(|(p, stance)| {
+                    let key = p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                    let (clip, rest) = crate::bvh::load_clip(p, rin_hips, cuts.get(&key).copied())?;
+                    let rt = Retarget::new(skel, &rest, &crate::retarget::RIN_TO_BIP01)?;
+                    Ok((clip, rt, *stance))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+        }
+        let mut inputs: Vec<Input> = clips.into_iter().map(|clip| Input { clip, retarget: &retarget, stance: Stance::Stand }).collect();
+        inputs.extend(bvh.iter().map(|(c, rt, stance)| Input { clip: c.clone(), retarget: rt, stance: *stance }));
+        Ok(Database::build_from(&inputs, settings))
     }
 
     pub fn build(clips: &[SourceClip], retarget: &Retarget, settings: BuildSettings) -> Database {
+        let inputs: Vec<Input> = clips.iter().map(|c| Input { clip: c.clone(), retarget, stance: Stance::Stand }).collect();
+        Database::build_from(&inputs, settings)
+    }
+
+    pub fn build_from(inputs: &[Input], settings: BuildSettings) -> Database {
         use rayon::prelude::*;
+        let clips: Vec<&SourceClip> = inputs.iter().map(|i| &i.clip).collect();
+        let retarget = inputs[0].retarget;
         let scale = retarget.scale;
         let metres = 0.01 / scale;
         let mut start = 0;
         let mut out = Vec::with_capacity(clips.len());
-        for c in clips {
+        for c in &clips {
             out.push(start);
             start += c.samples.len();
         }
         let rows = start;
-        let built: Vec<(ClipData, Vec<f32>)> = clips
+        let built: Vec<(ClipData, Vec<f32>)> = inputs
             .par_iter()
             .zip(out.par_iter())
-            .map(|(c, &start)| {
+            .map(|(input, &start)| {
+                let c = &input.clip;
+                let scale = input.retarget.scale;
                 let root: Vec<(Vec2, f32)> = c.samples.iter().map(|s| {
                     let (p, h) = root_frame(&s[source::ROOT]);
                     (p * scale, h)
                 }).collect();
-                let data = ClipData { name: c.name.clone(), start, len: c.samples.len(), duration: c.duration(), root, pose: retarget.clip(c) };
+                let data = ClipData { name: c.name.clone(), start, len: c.samples.len(), duration: c.duration(), root, pose: input.retarget.clip(c), stance: input.stance };
                 let mut f = vec![0.0; c.samples.len() * COLUMNS];
                 for i in 0..c.samples.len() {
                     features_of(c, &data, i, scale, metres, &mut f[i * COLUMNS..(i + 1) * COLUMNS]);
@@ -158,19 +230,22 @@ impl Database {
         let mut features = Vec::with_capacity(rows * COLUMNS);
         let mut row_clip = Vec::with_capacity(rows);
         let mut frames = Vec::new();
+        let mut crouch_frames = Vec::new();
         let mut data = Vec::with_capacity(clips.len());
         for (k, (d, f)) in built.into_iter().enumerate() {
             features.extend_from_slice(&f);
             row_clip.extend(std::iter::repeat_n(k as u16, d.len));
             let discard = &clips[k].discard;
-            frames.extend((0..d.len).filter(|&i| {
+            let set = if d.stance == Stance::Crouch { &mut crouch_frames } else { &mut frames };
+            set.extend((0..d.len).filter(|&i| {
                 let t = i as f32 / SAMPLE_RATE;
                 !discard.iter().any(|&(a, b)| t >= a && t <= b)
             }).map(|i| (d.start + i) as u32));
             data.push(d);
         }
         let kd = KdTree::build(&frames, COLUMNS - KD_FROM, settings.max_depth, settings.min_frames, |r, d| features[r as usize * COLUMNS + KD_FROM + d]);
-        Database { clips: data, features, row_clip, frames, kd, bones: retarget.out.clone(), scale, metres, missing: retarget.missing().to_vec() }
+        let crouch_kd = KdTree::build(&crouch_frames, COLUMNS - KD_FROM, settings.max_depth, settings.min_frames, |r, d| features[r as usize * COLUMNS + KD_FROM + d]);
+        Database { clips: data, features, row_clip, frames, kd, crouch_frames, crouch_kd, bones: retarget.out.clone(), scale, metres, missing: retarget.missing().to_vec() }
     }
 
     pub fn row(&self, r: usize) -> &[f32] {

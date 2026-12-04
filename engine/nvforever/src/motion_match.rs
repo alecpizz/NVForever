@@ -76,6 +76,7 @@ pub struct MotionMatching {
     strafing: bool,
     /// Seconds off the ground (a bump leaves it for a frame or two).
     air: f32,
+    stance: nvf_motion_match::Stance,
 }
 
 /// Seconds off the ground before the game's clips take over (a jump or a fall, not a
@@ -106,6 +107,8 @@ const FADE: f32 = 0.2;
 /// The running speed asked for, a share of the game's: the capture's runs are slower
 /// than the game's 344 units a second, and feet slide when asked for more [design].
 const RUN_SHARE: f32 = 0.8;
+/// Sneaking's speed, a share of the walk's or the run's [design: about the game's sneak].
+const CROUCH_SHARE: f32 = 0.6;
 /// Search at once when the velocity asked for changes by this share of the running
 /// speed, or the facing by this many radians [design].
 const FORCE_SPEED_SHARE: f32 = 0.25;
@@ -139,8 +142,14 @@ fn spring_h(h: f32, w: f32, goal: f32, halflife: f32, t: f32) -> (f32, f32) {
 
 impl Default for MotionMatching {
     fn default() -> Self {
-        MotionMatching { on: false, load: Load::Idle, instance: Instance::new(), active: false, pose: Vec::new(), body_scale: 1.0, log_in: 0.0, moved: 0.0, gizmos: true, target: Vec2::ZERO, sim: Sim::default(), simulated: true, weight: 0.0, strafing: false, air: 0.0 }
+        MotionMatching { on: false, load: Load::Idle, instance: Instance::new(), active: false, pose: Vec::new(), body_scale: 1.0, log_in: 0.0, moved: 0.0, gizmos: true, target: Vec2::ZERO, sim: Sim::default(), simulated: true, weight: 0.0, strafing: false, air: 0.0, stance: nvf_motion_match::Stance::Stand }
     }
+}
+
+/// 100STYLE's BVH files (CC BY 4.0, "The 100STYLE Dataset - Ian Mason"): at
+/// `NVF_MOTION_MATCH_STYLES`, else a `100STYLE` folder beside O3DE's capture.
+fn styles_dir(data: &std::path::Path) -> Option<std::path::PathBuf> {
+    std::env::var_os("NVF_MOTION_MATCH_STYLES").map(Into::into).or_else(|| Some(data.join("100STYLE"))).filter(|d| d.is_dir())
 }
 
 fn data_dir() -> Option<std::path::PathBuf> {
@@ -180,17 +189,23 @@ impl MotionMatching {
                 (t, r)
             }).collect()),
         };
+        let styles = styles_dir(&dir);
+        match &styles {
+            Some(d) => info!("motion matching: 100STYLE from {}", d.display()),
+            None => info!("motion matching: no 100STYLE folder (set NVF_MOTION_MATCH_STYLES): O3DE's clips only, no crouch"),
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         info!("motion matching: building the database from {} for a skeleton of {nodes} nodes", assets.display());
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
-            let db = Database::load(&assets, &target, Default::default());
+            let db = Database::load_with(&assets, styles.as_deref(), &target, Default::default());
             if let Ok(db) = &db {
                 let (leaves, avg) = db.kd.stats();
                 info!(
-                    "motion matching: database of {} clips, {} frames ({:.1} min) in {:.2} s; {} bones written, scale {:.3}, KD-tree {leaves} leaves of {avg} frames; bones missing: {:?}",
+                    "motion matching: database of {} clips, {} frames standing and {} crouched ({:.1} min) in {:.2} s; {} bones written, scale {:.3}, KD-tree {leaves} leaves of {avg} frames; bones missing: {:?}",
                     db.clips.len(),
                     db.frames.len(),
+                    db.crouch_frames.len(),
                     db.seconds() / 60.0,
                     started.elapsed().as_secs_f32(),
                     db.bones.len(),
@@ -288,7 +303,9 @@ pub fn drive(
     let swimming = phys.player.as_ref().is_some_and(|p| p.swimming);
     mm.air = if grounded { 0.0 } else { mm.air + dt };
     let ground = !swimming && phys.player.is_some() && mm.air < AIR_GRACE;
-    let can = *state.get() == PlayState::Playing && c.pov == Pov::Third && !c.sneak && !intent.sneak && !c.cinematic && c.portrait.is_none() && seat.hold.is_none() && ground;
+    let sneaking = c.sneak || intent.sneak;
+    let crouch_ok = db.as_ref().is_some_and(|d| !d.crouch_frames.is_empty());
+    let can = *state.get() == PlayState::Playing && c.pov == Pov::Third && (!sneaking || crouch_ok) && !c.cinematic && c.portrait.is_none() && seat.hold.is_none() && ground;
     let Some(db) = db.filter(|_| can) else {
         if mm.active {
             info!("motion matching: hands the player back to the game's clips");
@@ -322,7 +339,14 @@ pub fn drive(
     let camera = player.heading + if c.orbit.free { c.orbit.yaw } else { 0.0 };
     let push = Vec2::new(intent.right, intent.forward);
     let run = speeds.run * if mm.simulated { RUN_SHARE } else { 1.0 };
-    let speed = (if intent.walk { speeds.walk } else { run }) * push.length().min(1.0);
+    let crouch = if sneaking { CROUCH_SHARE } else { 1.0 };
+    let speed = (if intent.walk { speeds.walk } else { run }) * crouch * push.length().min(1.0);
+    let stance = if sneaking { nvf_motion_match::Stance::Crouch } else { nvf_motion_match::Stance::Stand };
+    let stance_changed = stance != mm.stance;
+    if stance_changed {
+        info!("motion matching: {}", if sneaking { "crouched clips (sneaking)" } else { "standing clips" });
+        mm.stance = stance;
+    }
     let way = camera + intent.right.atan2(intent.forward);
     let goal_v = if speed > 0.0 { nvf_motion_match::forward(way) * speed } else { Vec2::ZERO };
     let target = if speed > 0.0 { pos + nvf_motion_match::forward(way) * speed / k * TARGET_SECONDS } else { pos };
@@ -336,7 +360,7 @@ pub fn drive(
         s.x = feet;
         let goal_h = if strafing { player.heading } else if speed > 0.0 { way } else { s.want_h };
         s.want_h = goal_h;
-        let force = (goal_v - s.goal_v).length() > FORCE_SPEED_SHARE * run || nvf_play::control::wrap_angle(goal_h - s.goal_h).abs() > FORCE_TURN;
+        let force = stance_changed || (goal_v - s.goal_v).length() > FORCE_SPEED_SHARE * run || nvf_play::control::wrap_angle(goal_h - s.goal_h).abs() > FORCE_TURN;
         // The wanted future, from the same springs (the gem's future sample times).
         let n = nvf_motion_match::trajectory::FUTURE_SAMPLES;
         let future = std::array::from_fn(|i| {
@@ -347,7 +371,7 @@ pub fn drive(
         });
         let (x, v, a) = spring_v(s.x, s.v, s.a, goal_v, VELOCITY_HALFLIFE, dt);
         let (h, w) = if strafing { (player.heading, 0.0) } else { spring_h(s.h, s.w, goal_h, TURN_HALFLIFE, dt) };
-        let goal = Goal { target, face: face_dir, dead_zone: DEAD_ZONE_METRES / db.metres, future: Some(future), force_search: force };
+        let goal = Goal { target, face: face_dir, dead_zone: DEAD_ZONE_METRES / db.metres, future: Some(future), force_search: force, stance };
         step = mm.instance.update(&db, dt, pos, player.heading, goal);
         (s.v, s.a, s.w) = (v, a, w);
         if force {
@@ -370,7 +394,7 @@ pub fn drive(
         mm.sim = s;
         mm.moved += moved.length();
     } else {
-        let goal = Goal { target, face: face_dir, dead_zone: DEAD_ZONE_METRES / db.metres, future: None, force_search: false };
+        let goal = Goal { target, face: face_dir, dead_zone: DEAD_ZONE_METRES / db.metres, future: None, force_search: stance_changed, stance };
         step = mm.instance.update(&db, dt, pos, player.heading, goal);
         let moved = step.moved * k;
         root.active = true;

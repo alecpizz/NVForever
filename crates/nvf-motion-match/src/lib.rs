@@ -36,6 +36,7 @@
 //!   retarget keeps the feet where the source has them, which it does for the root and
 //!   pelvis and nearly does for the legs).
 
+pub mod bvh;
 pub mod database;
 pub mod instance;
 pub mod kdtree;
@@ -43,7 +44,7 @@ pub mod retarget;
 pub mod source;
 pub mod trajectory;
 
-pub use database::{BuildSettings, Database};
+pub use database::{BuildSettings, Database, Stance};
 pub use instance::{Goal, Instance, Playing, Step};
 pub use retarget::TargetSkeleton;
 

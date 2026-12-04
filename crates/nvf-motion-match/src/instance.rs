@@ -39,6 +39,8 @@ pub struct Goal {
     pub future: Option<[ControlPoint; trajectory::FUTURE_SAMPLES]>,
     /// Search this frame whatever the interval (the input changed sharply).
     pub force_search: bool,
+    /// The clips to pick from.
+    pub stance: crate::Stance,
 }
 
 pub struct Instance {
@@ -144,7 +146,7 @@ impl Instance {
         let mut cur_from = cur_from;
         let mut prev_delta_from = (prev_from, prev_to);
         if self.since_search >= interval || goal.force_search {
-            let best = self.search(db, cur_to, pos, heading);
+            let best = self.search(db, cur_to, pos, heading, goal.stance);
             if let Some(best) = best {
                 let clip = db.row_clip[best] as usize;
                 let t = (best - db.clips[clip].start) as f32 / crate::SAMPLE_RATE;
@@ -183,13 +185,14 @@ impl Instance {
 
     /// The lowest-cost row for the query (`FindLowestCostFrameIndex`): the KD-tree's
     /// frames near the pose, each weighed in full; none in a clip's last second.
-    fn search(&mut self, db: &Database, now: f32, pos: Vec2, heading: f32) -> Option<usize> {
+    fn search(&mut self, db: &Database, now: f32, pos: Vec2, heading: f32, stance: crate::Stance) -> Option<usize> {
+        let (frames, kd) = if stance == crate::Stance::Crouch && !db.crouch_frames.is_empty() { (&db.crouch_frames, &db.crouch_kd) } else { (&db.frames, &db.kd) };
         // The pose part is the playing clip's at the new time (the gem samples it there).
         let row = db.row_at(self.cur.clip, now);
         self.query_vec.copy_from_slice(db.row(row));
         db.fill_trajectory(&mut self.query_vec, &self.query, pos, heading);
-        let near = if self.brute_force { &[][..] } else { db.kd.nearest(&self.query_vec[KD_FROM..]) };
-        let candidates: &[u32] = if near.is_empty() { &db.frames } else { near };
+        let near = if self.brute_force { &[][..] } else { kd.nearest(&self.query_vec[KD_FROM..]) };
+        let candidates: &[u32] = if near.is_empty() { frames } else { near };
         let mut best = None;
         let mut min = f32::INFINITY;
         for &r in candidates {
