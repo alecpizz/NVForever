@@ -64,11 +64,82 @@ pub struct MotionMatching {
     pub gizmos: bool,
     /// Where the keys asked to go this frame (skeleton units on the ground).
     target: Vec2,
+    /// The simulated character the capsule follows (game units), when `simulated`.
+    sim: Sim,
+    /// Drive the capsule by the simulated character (responsive, as Daniel Holden's
+    /// "spring character"), not by the clips' root (the gem's way).
+    pub simulated: bool,
+    /// How much of the matched pose is on the body (blended in and out over `FADE`).
+    weight: f32,
+    /// The weapon is out: the legs are matched under the game's upper body, the player
+    /// faces where the mouse turns it (strafing).
+    strafing: bool,
+    /// Seconds off the ground (a bump leaves it for a frame or two).
+    air: f32,
+}
+
+/// Seconds off the ground before the game's clips take over (a jump or a fall, not a
+/// bump) [design].
+const AIR_GRACE: f32 = 0.2;
+
+/// The simulated character: position, velocity and acceleration on the ground (game
+/// units), and its heading and turn rate.
+#[derive(Default, Clone, Copy)]
+struct Sim {
+    x: Vec2,
+    v: Vec2,
+    a: Vec2,
+    h: f32,
+    w: f32,
+    /// The last velocity and facing asked for, to search at once when they change.
+    goal_v: Vec2,
+    goal_h: f32,
+    /// The facing it turns to (kept when the keys let go).
+    want_h: f32,
+}
+
+/// The half-lives of the simulated character's velocity and turn, seconds [design].
+const VELOCITY_HALFLIFE: f32 = 0.2;
+const TURN_HALFLIFE: f32 = 0.12;
+/// Seconds to blend the matched pose in and out (a jump, sneaking, first person) [design].
+const FADE: f32 = 0.2;
+/// The running speed asked for, a share of the game's: the capture's runs are slower
+/// than the game's 344 units a second, and feet slide when asked for more [design].
+const RUN_SHARE: f32 = 0.8;
+/// Search at once when the velocity asked for changes by this share of the running
+/// speed, or the facing by this many radians [design].
+const FORCE_SPEED_SHARE: f32 = 0.25;
+const FORCE_TURN: f32 = 0.5;
+
+fn damping(halflife: f32) -> f32 {
+    4.0 * std::f32::consts::LN_2 / halflife.max(1e-4) / 2.0
+}
+
+/// A critically damped spring towards a velocity, `t` seconds on (Daniel Holden's
+/// "spring-it-on" character): the new position, velocity and acceleration.
+fn spring_v(x: Vec2, v: Vec2, a: Vec2, goal: Vec2, halflife: f32, t: f32) -> (Vec2, Vec2, Vec2) {
+    let y = damping(halflife);
+    let j0 = v - goal;
+    let j1 = a + j0 * y;
+    let e = (-y * t).exp();
+    let x = e * ((-j1) / (y * y) + (-j0 - j1 * t) / y) + j1 / (y * y) + j0 / y + goal * t + x;
+    let v = e * (j0 + j1 * t) + goal;
+    let a = e * (a - j1 * y * t);
+    (x, v, a)
+}
+
+/// A critically damped spring towards an angle, `t` seconds on: the angle and its rate.
+fn spring_h(h: f32, w: f32, goal: f32, halflife: f32, t: f32) -> (f32, f32) {
+    let y = damping(halflife);
+    let j0 = nvf_play::control::wrap_angle(h - goal);
+    let j1 = w + j0 * y;
+    let e = (-y * t).exp();
+    (goal + e * (j0 + j1 * t), e * (w - j1 * y * t))
 }
 
 impl Default for MotionMatching {
     fn default() -> Self {
-        MotionMatching { on: false, load: Load::Idle, instance: Instance::new(), active: false, pose: Vec::new(), body_scale: 1.0, log_in: 0.0, moved: 0.0, gizmos: true, target: Vec2::ZERO }
+        MotionMatching { on: false, load: Load::Idle, instance: Instance::new(), active: false, pose: Vec::new(), body_scale: 1.0, log_in: 0.0, moved: 0.0, gizmos: true, target: Vec2::ZERO, sim: Sim::default(), simulated: true, weight: 0.0, strafing: false, air: 0.0 }
     }
 }
 
@@ -151,17 +222,46 @@ impl MotionMatching {
         }
     }
 
-    /// Put this frame's matched pose on the animator's pose (after its clips' pose).
+    /// Put this frame's matched pose on the animator's pose (after its clips' pose),
+    /// faded in and out; with the weapon out only the hips and legs (the game's clips keep
+    /// the upper body, aiming and all).
     pub fn pose_onto(&self, a: &mut nvf_assets::anim_blend::Animator) {
         let Load::Ready(db, _) = &self.load else { return };
-        if !self.active || self.pose.len() != db.bones.len() {
+        if self.weight <= 0.0 || self.pose.len() != db.bones.len() {
             return;
         }
-        for (&i, &(t, r)) in db.bones.iter().zip(&self.pose) {
-            if let Some(l) = a.locals.get_mut(i) {
-                l.translation = t;
-                l.rotation = r;
-            }
+        let w = self.weight.min(1.0);
+        let names = &a.skel.names;
+        let name = |i: usize| names.get(i).and_then(|n| n.as_deref()).unwrap_or("");
+        let legs = |n: &str| ["Pelvis", "Thigh", "Calf", "Foot", "Toe"].iter().any(|k| n.contains(k));
+        // The hips' matched rotation, to keep the legs where the match puts them under the
+        // game's own `NonAccum` turn.
+        let non_accum = db.bones.iter().position(|&i| name(i) == "Bip01 NonAccum");
+        let game_hips = non_accum.and_then(|k| a.locals.get(db.bones[k])).map(|l| l.rotation);
+        for (k, (&i, &(t, r))) in db.bones.iter().zip(&self.pose).enumerate() {
+            let n = name(i);
+            let Some(l) = a.locals.get(i).copied() else { continue };
+            let (t, r) = if !self.strafing {
+                (t, r)
+            } else if Some(k) == non_accum {
+                // The game's hip turn (the spine hangs on it), the match's bob.
+                (t, l.rotation)
+            } else if n == "Bip01 Pelvis" {
+                match (non_accum.map(|k| self.pose[k].1), game_hips) {
+                    (Some(mm), Some(game)) => {
+                        let d = game.inverse() * mm;
+                        (d * t, (d * r).normalize())
+                    }
+                    _ => (t, r),
+                }
+            } else if legs(n) {
+                (t, r)
+            } else {
+                continue;
+            };
+            let out = &mut a.locals[i];
+            out.translation = l.translation.lerp(t, w);
+            out.rotation = l.rotation.slerp(r, w);
         }
     }
 }
@@ -181,61 +281,127 @@ pub fn drive(
     phys: Res<PhysState>,
     seat: Res<nvf_play::furniture::PlayerSeat>,
 ) {
+    let dt = time.delta_secs();
     let db = if mm.on { mm.db() } else { None };
     let c = &*control;
-    let ground = phys.player.as_ref().is_some_and(|p| p.grounded && !p.swimming);
-    let can = *state.get() == PlayState::Playing && c.pov == Pov::Third && !c.weapon_out && !c.cinematic && c.portrait.is_none() && seat.hold.is_none() && ground;
+    let grounded = phys.player.as_ref().is_some_and(|p| p.grounded);
+    let swimming = phys.player.as_ref().is_some_and(|p| p.swimming);
+    mm.air = if grounded { 0.0 } else { mm.air + dt };
+    let ground = !swimming && phys.player.is_some() && mm.air < AIR_GRACE;
+    let can = *state.get() == PlayState::Playing && c.pov == Pov::Third && !c.sneak && !intent.sneak && !c.cinematic && c.portrait.is_none() && seat.hold.is_none() && ground;
     let Some(db) = db.filter(|_| can) else {
         if mm.active {
             info!("motion matching: hands the player back to the game's clips");
         }
         mm.active = false;
+        // The last matched pose fades out (held where it was).
+        mm.weight = (mm.weight - dt / FADE).max(0.0);
         *root = RootMotion::default();
         return;
     };
-    let dt = time.delta_secs();
     let k = mm.body_scale.max(0.01);
+    let feet = Vec2::new(player.feet[0], player.feet[1]);
     // Skeleton units on the ground.
-    let pos = Vec2::new(player.feet[0], player.feet[1]) / k;
+    let pos = feet / k;
+    let strafing = c.weapon_out;
     if !mm.active {
         mm.instance.reset(pos, player.heading);
+        mm.instance.search_interval = 0.1;
+        mm.instance.inertial_halflife = Some(0.1);
+        mm.sim = Sim { x: feet, h: player.heading, goal_h: player.heading, want_h: player.heading, ..Sim::default() };
         mm.active = true;
         mm.log_in = 0.0;
-        info!("motion matching: drives the player");
+        info!("motion matching: drives the player{}", if mm.simulated { " (simulated character)" } else { "" });
     }
-    // The way pushed, as the camera sees it (the camera is detached while this drives).
+    if strafing != mm.strafing {
+        info!("motion matching: {}", if strafing { "the weapon is out: the legs are matched, the player faces the aim" } else { "the weapon is away: the whole body is matched" });
+        mm.strafing = strafing;
+    }
+    mm.weight = (mm.weight + dt / FADE).min(1.0);
+    // The way pushed, as the camera sees it (the camera is detached while the weapon is away).
     let camera = player.heading + if c.orbit.free { c.orbit.yaw } else { 0.0 };
     let push = Vec2::new(intent.right, intent.forward);
-    let speed = (if intent.walk { speeds.walk } else { speeds.run }) * push.length().min(1.0) / k;
-    let target = if speed > 0.0 { pos + nvf_motion_match::forward(camera + intent.right.atan2(intent.forward)) * speed * TARGET_SECONDS } else { pos };
+    let run = speeds.run * if mm.simulated { RUN_SHARE } else { 1.0 };
+    let speed = (if intent.walk { speeds.walk } else { run }) * push.length().min(1.0);
+    let way = camera + intent.right.atan2(intent.forward);
+    let goal_v = if speed > 0.0 { nvf_motion_match::forward(way) * speed } else { Vec2::ZERO };
+    let target = if speed > 0.0 { pos + nvf_motion_match::forward(way) * speed / k * TARGET_SECONDS } else { pos };
     mm.target = target;
-    let goal = Goal { target, face: None, dead_zone: DEAD_ZONE_METRES / db.metres };
-    let step = mm.instance.update(&db, dt, pos, player.heading, goal);
-    let moved = step.moved * k;
-    root.active = true;
-    root.velocity = if dt > 0.0 { [moved.x / dt, moved.y / dt] } else { [0.0; 2] };
-    player.heading = (player.heading + step.turn).rem_euclid(std::f32::consts::TAU);
-    if control.orbit.free {
-        // The camera stays where it looked.
-        control.orbit.yaw = nvf_play::control::wrap_angle(control.orbit.yaw - step.turn);
+    let face_dir = strafing.then(|| nvf_motion_match::forward(player.heading));
+    let step;
+    if mm.simulated {
+        // The simulated character: from where the capsule is now (walls stop it), its
+        // velocity and turn springing towards what the keys ask for.
+        let mut s = mm.sim;
+        s.x = feet;
+        let goal_h = if strafing { player.heading } else if speed > 0.0 { way } else { s.want_h };
+        s.want_h = goal_h;
+        let force = (goal_v - s.goal_v).length() > FORCE_SPEED_SHARE * run || nvf_play::control::wrap_angle(goal_h - s.goal_h).abs() > FORCE_TURN;
+        // The wanted future, from the same springs (the gem's future sample times).
+        let n = nvf_motion_match::trajectory::FUTURE_SAMPLES;
+        let future = std::array::from_fn(|i| {
+            let t = i as f32 * nvf_motion_match::trajectory::FUTURE_TIME / (n - 1) as f32;
+            let (x, _, _) = spring_v(s.x, s.v, s.a, goal_v, VELOCITY_HALFLIFE, t);
+            let (h, _) = if strafing { (player.heading, 0.0) } else { spring_h(s.h, s.w, goal_h, TURN_HALFLIFE, t) };
+            nvf_motion_match::trajectory::ControlPoint { pos: x / k, facing: nvf_motion_match::forward(h) }
+        });
+        let (x, v, a) = spring_v(s.x, s.v, s.a, goal_v, VELOCITY_HALFLIFE, dt);
+        let (h, w) = if strafing { (player.heading, 0.0) } else { spring_h(s.h, s.w, goal_h, TURN_HALFLIFE, dt) };
+        let goal = Goal { target, face: face_dir, dead_zone: DEAD_ZONE_METRES / db.metres, future: Some(future), force_search: force };
+        step = mm.instance.update(&db, dt, pos, player.heading, goal);
+        (s.v, s.a, s.w) = (v, a, w);
+        if force {
+            (s.goal_v, s.goal_h) = (goal_v, goal_h);
+        }
+        let moved = x - s.x;
+        s.x = x;
+        root.active = true;
+        root.velocity = if dt > 0.0 { [moved.x / dt, moved.y / dt] } else { [0.0; 2] };
+        if !strafing {
+            let turn = nvf_play::control::wrap_angle(h - player.heading);
+            s.h = h.rem_euclid(std::f32::consts::TAU);
+            player.heading = s.h;
+            if control.orbit.free {
+                control.orbit.yaw = nvf_play::control::wrap_angle(control.orbit.yaw - turn);
+            }
+        } else {
+            s.h = player.heading;
+        }
+        mm.sim = s;
+        mm.moved += moved.length();
+    } else {
+        let goal = Goal { target, face: face_dir, dead_zone: DEAD_ZONE_METRES / db.metres, future: None, force_search: false };
+        step = mm.instance.update(&db, dt, pos, player.heading, goal);
+        let moved = step.moved * k;
+        root.active = true;
+        root.velocity = if dt > 0.0 { [moved.x / dt, moved.y / dt] } else { [0.0; 2] };
+        if !strafing {
+            player.heading = (player.heading + step.turn).rem_euclid(std::f32::consts::TAU);
+            if control.orbit.free {
+                control.orbit.yaw = nvf_play::control::wrap_angle(control.orbit.yaw - step.turn);
+            }
+        }
+        mm.moved += moved.length();
     }
+    let _ = step;
     let MotionMatching { instance, pose, .. } = &mut *mm;
     instance.pose(&db, pose);
-    mm.moved += moved.length();
     mm.log_in -= dt;
     if mm.log_in <= 0.0 {
         mm.log_in = 1.0;
         let i = &mm.instance;
+        let v = Vec2::from(root.velocity).length();
         info!(
-            "motion matching: clip {} at {:.1} s, {:.0} units a second, heading {:.0}°, cost {:.2} over {} frames, {} jumps, {:.0} units moved",
+            "motion matching: clip {} at {:.1} s, {:.0} units a second, heading {:.0}°, cost {:.2} over {} frames, {} jumps, {:.0} units moved{}",
             i.clip_name(&db),
             i.cur.time,
-            moved.length() / dt.max(1e-6),
+            v,
             player.heading.to_degrees(),
             i.last_cost,
             i.last_weighed,
             i.switches,
-            mm.moved
+            mm.moved,
+            if mm.strafing { ", strafing" } else { "" }
         );
     }
 }

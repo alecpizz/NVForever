@@ -34,6 +34,11 @@ pub struct Goal {
     pub face: Option<Vec2>,
     /// Within this distance of the target it stands (target units).
     pub dead_zone: f32,
+    /// The wanted future trajectory, given whole (a simulated character's prediction), in
+    /// place of the gem's prediction from the target.
+    pub future: Option<[ControlPoint; trajectory::FUTURE_SAMPLES]>,
+    /// Search this frame whatever the interval (the input changed sharply).
+    pub force_search: bool,
 }
 
 pub struct Instance {
@@ -56,6 +61,17 @@ pub struct Instance {
     pub switches: u64,
     /// Weigh every frame instead of the KD-tree's (the gem's `mm_useKdTree` off).
     pub brute_force: bool,
+    /// Seconds between searches (the gem's 1 / 5 Hz).
+    pub search_interval: f32,
+    /// Inertialization in place of the crossfade: on a jump the old pose's difference
+    /// from the new one is kept as an offset that decays with this half-life (seconds);
+    /// `None`: the gem's crossfade over a search interval.
+    pub inertial_halflife: Option<f32>,
+    /// The inertial offsets (translation, rotation) per bone, and the last pose given.
+    offsets: Vec<(Vec3, Quat)>,
+    last_out: Vec<(Vec3, Quat)>,
+    /// Seconds the offsets have not decayed for yet.
+    decay_dt: f32,
 }
 
 impl Instance {
@@ -77,6 +93,11 @@ impl Instance {
             last_weighed: 0,
             switches: 0,
             brute_force: false,
+            search_interval: 1.0 / SEARCH_FREQUENCY,
+            inertial_halflife: None,
+            offsets: Vec::new(),
+            last_out: Vec::new(),
+            decay_dt: 0.0,
         }
     }
 
@@ -88,6 +109,8 @@ impl Instance {
         self.blending = false;
         self.blend_weight = 1.0;
         self.chosen = None;
+        self.offsets.clear();
+        self.last_out.clear();
     }
 
     /// One frame of `dt` seconds for the character at `pos` facing `heading`.
@@ -98,7 +121,7 @@ impl Instance {
         self.history.add(ControlPoint { pos, facing: forward(heading) });
         self.history.advance(dt);
         self.query.past = trajectory::past(&self.history);
-        self.query.future = trajectory::predict(pos, forward(heading), goal.target, goal.face, goal.dead_zone);
+        self.query.future = goal.future.unwrap_or_else(|| trajectory::predict(pos, forward(heading), goal.target, goal.face, goal.dead_zone));
         let dur = |p: &Playing| db.clips[p.clip].duration;
         // The clips play on, holding at their last frame.
         let cur_from = self.cur.time;
@@ -107,7 +130,8 @@ impl Instance {
         let prev_to = (self.prev.time + dt).min(dur(&self.prev));
         self.prev.time = prev_to;
         self.since_search += dt;
-        let interval = 1.0 / SEARCH_FREQUENCY;
+        let interval = self.search_interval;
+        self.decay_dt += dt;
         if self.blending {
             self.blend_time += dt;
             if self.blend_time > interval {
@@ -119,7 +143,7 @@ impl Instance {
         let mut switched = false;
         let mut cur_from = cur_from;
         let mut prev_delta_from = (prev_from, prev_to);
-        if self.since_search >= interval {
+        if self.since_search >= interval || goal.force_search {
             let best = self.search(db, cur_to, pos, heading);
             if let Some(best) = best {
                 let clip = db.row_clip[best] as usize;
@@ -134,7 +158,11 @@ impl Instance {
                     self.cur = Playing { clip, time: t };
                     cur_from = (t - dt).max(0.0);
                     cur_to = t;
-                    (self.blending, self.blend_weight, self.blend_time) = (true, 0.0, 0.0);
+                    if self.inertial_halflife.is_some() {
+                        self.inertialize(db);
+                    } else {
+                        (self.blending, self.blend_weight, self.blend_time) = (true, 0.0, 0.0);
+                    }
                     self.switches += 1;
                     switched = true;
                 }
@@ -181,9 +209,36 @@ impl Instance {
         best
     }
 
+    /// A jump with inertialization: the offset from the new pose to the last one given.
+    fn inertialize(&mut self, db: &Database) {
+        db.clips[self.cur.clip].pose_at(self.cur.time, &mut self.pose_b);
+        if self.last_out.len() != self.pose_b.len() {
+            self.offsets.clear();
+            return;
+        }
+        self.offsets = self.last_out.iter().zip(&self.pose_b).map(|(o, n)| (o.0 - n.0, (o.1 * n.1.inverse()).normalize())).collect();
+        self.decay_dt = 0.0;
+    }
+
     /// The pose now: local transforms of [`Database::bones`].
     pub fn pose(&mut self, db: &Database, out: &mut Vec<(Vec3, Quat)>) {
         db.clips[self.cur.clip].pose_at(self.cur.time, &mut self.pose_b);
+        if let Some(h) = self.inertial_halflife {
+            let k = (-std::f32::consts::LN_2 * self.decay_dt / h.max(1e-3)).exp();
+            self.decay_dt = 0.0;
+            for o in &mut self.offsets {
+                o.0 *= k;
+                o.1 = Quat::IDENTITY.slerp(o.1, k);
+            }
+            out.clear();
+            if self.offsets.len() == self.pose_b.len() {
+                out.extend(self.pose_b.iter().zip(&self.offsets).map(|(n, o)| (n.0 + o.0, (o.1 * n.1).normalize())));
+            } else {
+                out.clone_from(&self.pose_b);
+            }
+            self.last_out.clone_from(out);
+            return;
+        }
         if self.blend_weight >= 1.0 {
             out.clone_from(&self.pose_b);
             return;

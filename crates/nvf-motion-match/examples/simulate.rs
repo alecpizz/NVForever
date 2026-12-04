@@ -82,7 +82,7 @@ fn main() {
         };
         // The target ahead: the gem's path covers the distance over the time range.
         let target = pos + dir * speed * 1.2 * 1.2;
-        let s = mm.update(&db, dt, pos, heading, Goal { target, face: None, dead_zone: 20.0 });
+        let s = mm.update(&db, dt, pos, heading, Goal { target, face: None, dead_zone: 20.0, future: None, force_search: false });
         pos += s.moved;
         heading = nvf_motion_match::wrap(heading + s.turn);
         let name = mm.clip_name(&db).to_string();
