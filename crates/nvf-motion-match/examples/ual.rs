@@ -6,7 +6,7 @@ fn main() {
     let assets = source::assets_dir(&PathBuf::from(&a[1])).expect("assets");
     let rest = source::load_rest(&assets.join("Animations/Acceleration1.fbx")).unwrap();
     let rin = rest.joints[source::PELVIS].pos.z - rest.joints[source::ROOT].pos.z;
-    let (clips, r) = ual::load(&PathBuf::from(&a[2]), &["Sprint_Loop", "Jog_Fwd_Loop", "Walk_Loop"], rin, 4).unwrap();
+    let (clips, r) = ual::load(&PathBuf::from(&a[2]), &["Sprint_Loop", "Jog_Fwd_Loop", "Walk_Loop"], rin, 4, true).unwrap();
     println!("rest: L foot {:?} R foot {:?} head {:?} L hand {:?}", r.joints[19].pos, r.joints[23].pos, r.joints[8].pos, r.joints[12].pos);
     for (c, v) in &clips {
         let hips: Vec<f32> = c.samples.iter().map(|s| s[1].pos.z / rin).collect();

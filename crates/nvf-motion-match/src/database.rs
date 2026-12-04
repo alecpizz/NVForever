@@ -78,6 +78,8 @@ pub enum Stance {
     Aim,
     /// Sprinting (Quaternius's keyframed sprint loop; no capture we can use has one).
     Sprint,
+    /// Never searched: clips the game plays by name (the jump's).
+    Played,
 }
 
 /// One clip to build from, with its retarget and stance.
@@ -259,13 +261,20 @@ impl Database {
         let mut sprint_speed = None;
         if let Some(p) = ual {
             let fbx = find_named(p, "AL_Standard.fbx").ok_or_else(|| format!("no AL_Standard.fbx under {}", p.display()))?;
-            let (loops, rest) = crate::ual::load(&fbx, &crate::ual::LOOPS, rin_hips, UAL_REPEATS)?;
+            let (mut loops, rest) = crate::ual::load(&fbx, &crate::ual::LOOPS, rin_hips, UAL_REPEATS, true)?;
+            loops.extend(crate::ual::load(&fbx, &crate::ual::JUMPS, rin_hips, 1, false)?.0);
             let rt = Retarget::new(skel, &rest, &crate::retarget::RIN_TO_BIP01)?;
             for (clip, speed) in loops {
                 if clip.name == "Sprint_Loop" {
                     sprint_speed = Some(speed);
                 }
-                let stance = if clip.name == "Sprint_Loop" { Stance::Sprint } else { Stance::Stand };
+                let stance = if clip.name == "Sprint_Loop" {
+                    Stance::Sprint
+                } else if crate::ual::JUMPS.contains(&clip.name.as_str()) {
+                    Stance::Played
+                } else {
+                    Stance::Stand
+                };
                 bvh.push((clip, rt.clone(), stance));
             }
         }
@@ -392,6 +401,10 @@ impl Database {
                 Stance::Crouch => &mut crouch_frames,
                 Stance::Aim => &mut aim_frames,
                 Stance::Sprint => &mut sprint_frames,
+                Stance::Played => {
+                    data.push(d);
+                    continue;
+                }
                 Stance::Stand => &mut frames,
             };
             set.extend((0..d.len).filter(|&i| {
@@ -410,6 +423,11 @@ impl Database {
 
     /// The frames and KD-tree a search in a stance picks from (the standing ones when the
     /// stance has none).
+    /// The clip of this name.
+    pub fn clip_named(&self, name: &str) -> Option<usize> {
+        self.clips.iter().position(|c| c.name == name)
+    }
+
     pub fn set(&self, stance: Stance) -> (&[u32], &KdTree) {
         match stance {
             Stance::Crouch if !self.crouch_frames.is_empty() => (&self.crouch_frames, &self.crouch_kd),

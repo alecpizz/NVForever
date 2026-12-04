@@ -88,6 +88,8 @@ pub struct MotionMatching {
     /// A jump winding up: seconds since the key, the physics jump held back until
     /// `JUMP_WINDUP` while the hips dip.
     windup: Option<f32>,
+    /// A jump played by clips, where the clips are loaded.
+    jump: Option<JumpPhase>,
     /// The stride's warp (1: as captured) and the sprint's share, this frame.
     stride: f32,
     sprint: f32,
@@ -106,6 +108,32 @@ const SPRINT_CADENCE_POWER: f32 = 0.4;
 /// A full sprint lowers the hips this share of their height, for the longer strides'
 /// reach [design].
 const SPRINT_DROP: f32 = 0.05;
+/// The jump with Quaternius's clips [design, from the clips' frames]: Jump_Start opens in
+/// the crouch and is held there this long (the wind-up), then plays; the physics jump goes
+/// when it reaches `JUMP_TAKEOFF` (the legs straight, its third frame). Jump_Land is
+/// played from `LAND_FROM` (the feet down) and held this long before matching resumes,
+/// shorter when moving (it is in place). Seconds.
+const JUMP_HOLD: f32 = 0.12;
+const JUMP_TAKEOFF: f32 = 0.067;
+const LAND_FROM: f32 = 0.067;
+const LAND_HOLD_STILL: f32 = 0.5;
+const LAND_HOLD_MOVING: f32 = 0.18;
+/// A take-off that never left the ground is given up after this long, seconds [design].
+const JUMP_GIVE_UP: f32 = 0.5;
+
+/// Where a jump played by clips is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum JumpPhase {
+    /// Held in the crouch, seconds so far.
+    Windup(f32),
+    /// Jump_Start playing; whether the physics jump went, seconds since.
+    Rise { fired: bool, t: f32 },
+    /// Jump_Loop, in the air (after a jump's take-off or a fall).
+    Air,
+    /// Jump_Land, seconds so far.
+    Land(f32),
+}
+
 /// Past this share of a sprint's speed the sprint loop is matched, alone [design].
 const SPRINT_STANCE_SHARE: f32 = 0.5;
 
@@ -194,7 +222,7 @@ fn spring_h(h: f32, w: f32, goal: f32, halflife: f32, t: f32) -> (f32, f32) {
 
 impl Default for MotionMatching {
     fn default() -> Self {
-        MotionMatching { on: false, load: Load::Idle, instance: Instance::new(), active: false, pose: Vec::new(), body_scale: 1.0, log_in: 0.0, moved: 0.0, gizmos: true, target: Vec2::ZERO, sim: Sim::default(), simulated: true, weight: 0.0, strafing: false, air: 0.0, stance: nvf_motion_match::Stance::Stand, drop: 0.0, drop_v: 0.0, land: None, leg_yaw: 0.0, windup: None, stride: 1.0, sprint: 0.0 }
+        MotionMatching { on: false, load: Load::Idle, instance: Instance::new(), active: false, pose: Vec::new(), body_scale: 1.0, log_in: 0.0, moved: 0.0, gizmos: true, target: Vec2::ZERO, sim: Sim::default(), simulated: true, weight: 0.0, strafing: false, air: 0.0, stance: nvf_motion_match::Stance::Stand, drop: 0.0, drop_v: 0.0, land: None, leg_yaw: 0.0, windup: None, jump: None, stride: 1.0, sprint: 0.0 }
     }
 }
 
@@ -384,7 +412,10 @@ pub fn drive(
         // The feet came down after a jump or a fall: the hips give.
         mm.land = Some((0.0, (fell * LAND_PER_SECOND).clamp(LAND_DEPTH.0, LAND_DEPTH.1)));
     }
-    let ground = !swimming && phys.player.is_some() && mm.air < AIR_GRACE;
+    let landed = grounded && fell >= AIR_GRACE;
+    // Quaternius's jump clips, where loaded: the jump is played by them, in the air too.
+    let jump_clips = db.as_ref().and_then(|d| Some((d.clip_named("Jump_Start")?, d.clip_named("Jump_Loop")?, d.clip_named("Jump_Land")?)));
+    let ground = !swimming && phys.player.is_some() && (mm.air < AIR_GRACE || jump_clips.is_some());
     let sneaking = c.sneak || intent.sneak;
     let crouch_ok = db.as_ref().is_some_and(|d| !d.crouch_frames.is_empty());
     let can = *state.get() == PlayState::Playing && c.pov == Pov::Third && (!sneaking || crouch_ok) && !c.cinematic && c.portrait.is_none() && seat.hold.is_none() && ground;
@@ -394,6 +425,8 @@ pub fn drive(
         }
         mm.active = false;
         mm.windup = None;
+        mm.jump = None;
+        mm.instance.hold = false;
         // The last matched pose fades out (held where it was).
         mm.weight = (mm.weight - dt / FADE).max(0.0);
         *root = RootMotion::default();
@@ -436,7 +469,81 @@ pub fn drive(
     mm.instance.time_scale = cadence;
     mm.stride = ratio / cadence;
     mm.sprint = if db.sprint_speed.is_some() { 0.0 } else { sprint_share };
+    let mut release = false;
+    if let Some((start, looped, land)) = jump_clips {
+        mm.windup = None;
+        mm.land = None;
+        let air = mm.air;
+        let was = mm.jump;
+        let i = &mut mm.instance;
+        let next = match was {
+            None if intent.jump && grounded => {
+                intent.jump = false;
+                i.play(&db, start, 0.0);
+                Some(JumpPhase::Windup(0.0))
+            }
+            None if air >= AIR_GRACE => {
+                i.play(&db, looped, 0.0);
+                Some(JumpPhase::Air)
+            }
+            None => None,
+            Some(JumpPhase::Windup(t)) => {
+                intent.jump = false;
+                i.cur.time = 0.0;
+                Some(if t + dt >= JUMP_HOLD { JumpPhase::Rise { fired: false, t: 0.0 } } else { JumpPhase::Windup(t + dt) })
+            }
+            Some(JumpPhase::Rise { fired, t }) => {
+                if landed {
+                    i.play(&db, land, LAND_FROM);
+                    Some(JumpPhase::Land(0.0))
+                } else if !fired {
+                    let go = i.cur.time + dt >= JUMP_TAKEOFF;
+                    intent.jump = go;
+                    Some(JumpPhase::Rise { fired: go, t: 0.0 })
+                } else if air < AIR_GRACE && t > JUMP_GIVE_UP {
+                    release = true;
+                    None
+                } else if i.cur.time >= db.clips[start].duration - 0.04 {
+                    i.play(&db, looped, 0.0);
+                    Some(JumpPhase::Air)
+                } else {
+                    Some(JumpPhase::Rise { fired, t: t + dt })
+                }
+            }
+            Some(JumpPhase::Air) => {
+                if landed || grounded {
+                    i.play(&db, land, LAND_FROM);
+                    Some(JumpPhase::Land(0.0))
+                } else {
+                    if i.cur.time >= db.clips[looped].duration - 0.04 {
+                        i.cur.time = 0.0;
+                    }
+                    Some(JumpPhase::Air)
+                }
+            }
+            Some(JumpPhase::Land(t)) => {
+                let moving = push.length() > 0.1;
+                if t >= if moving { LAND_HOLD_MOVING } else { LAND_HOLD_STILL } {
+                    release = true;
+                    None
+                } else {
+                    Some(JumpPhase::Land(t + dt))
+                }
+            }
+        };
+        mm.jump = next;
+        if mm.jump.as_ref().map(std::mem::discriminant) != was.as_ref().map(std::mem::discriminant) {
+            info!("motion matching: jump {:?}", mm.jump);
+        }
+        mm.instance.hold = mm.jump.is_some();
+        if matches!(mm.jump, Some(JumpPhase::Windup(_))) {
+            mm.instance.time_scale = 0.0;
+        } else if mm.jump.is_some() {
+            mm.instance.time_scale = 1.0;
+        }
+    }
     // A jump winds up: the key held back while the hips dip, then let through.
+    if jump_clips.is_none() {
     match mm.windup {
         None if intent.jump && grounded => {
             intent.jump = false;
@@ -451,6 +558,7 @@ pub fn drive(
             mm.windup = Some(t + dt);
         }
         None => {}
+    }
     }
     let stance = if sneaking {
         nvf_motion_match::Stance::Crouch
@@ -479,7 +587,7 @@ pub fn drive(
         s.x = feet;
         let goal_h = if strafing { player.heading } else if speed > 0.0 { way } else { s.want_h };
         s.want_h = goal_h;
-        let force = stance_changed || (goal_v - s.goal_v).length() > FORCE_SPEED_SHARE * run || nvf_play::control::wrap_angle(goal_h - s.goal_h).abs() > FORCE_TURN;
+        let force = release || stance_changed || (goal_v - s.goal_v).length() > FORCE_SPEED_SHARE * run || nvf_play::control::wrap_angle(goal_h - s.goal_h).abs() > FORCE_TURN;
         // The wanted future, from the same springs (the gem's future sample times).
         let n = nvf_motion_match::trajectory::FUTURE_SAMPLES;
         let future = std::array::from_fn(|i| {

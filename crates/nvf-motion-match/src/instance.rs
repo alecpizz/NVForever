@@ -67,6 +67,8 @@ pub struct Instance {
     pub search_interval: f32,
     /// How fast the clips play (1: as captured; more for a sprint faster than any take).
     pub time_scale: f32,
+    /// No searches: the clip set by [`Instance::play`] plays on.
+    pub hold: bool,
     /// Inertialization in place of the crossfade: on a jump the old pose's difference
     /// from the new one is kept as an offset that decays with this half-life (seconds);
     /// `None`: the gem's crossfade over a search interval.
@@ -99,6 +101,7 @@ impl Instance {
             brute_force: false,
             search_interval: 1.0 / SEARCH_FREQUENCY,
             time_scale: 1.0,
+            hold: false,
             inertial_halflife: None,
             offsets: Vec::new(),
             last_out: Vec::new(),
@@ -149,7 +152,7 @@ impl Instance {
         let mut switched = false;
         let mut cur_from = cur_from;
         let mut prev_delta_from = (prev_from, prev_to);
-        if self.since_search >= interval || goal.force_search {
+        if !self.hold && (self.since_search >= interval || goal.force_search) {
             let best = self.search(db, cur_to, pos, heading, goal.stance);
             if let Some(best) = best {
                 let clip = db.row_clip[best] as usize;
@@ -254,6 +257,19 @@ impl Instance {
         let w = self.blend_weight;
         out.clear();
         out.extend(self.pose_a.iter().zip(&self.pose_b).map(|(a, b)| (a.0.lerp(b.0, w), a.1.slerp(b.1, w))));
+    }
+
+    /// Play `clip` from `time`, from the pose given last (inertialized).
+    pub fn play(&mut self, db: &Database, clip: usize, time: f32) {
+        self.prev = self.cur;
+        self.cur = Playing { clip, time };
+        self.chosen = None;
+        if self.inertial_halflife.is_some() {
+            self.inertialize(db);
+        } else {
+            (self.blending, self.blend_weight, self.blend_time) = (true, 0.0, 0.0);
+        }
+        self.switches += 1;
     }
 
     /// The trajectory history (the gem draws it as the path behind the character).

@@ -19,6 +19,10 @@ pub const NAMES: [&str; 25] = [
 /// The loops read [design]: the sprint, which no motion capture we can use has.
 pub const LOOPS: [&str; 1] = ["Sprint_Loop"];
 
+/// The jump's clips, played in turn rather than matched [design]: the take-off (it opens
+/// in the crouch before the spring), the air (a loop) and the landing.
+pub const JUMPS: [&str; 3] = ["Jump_Start", "Jump_Loop", "Jump_Land"];
+
 /// The stack holding the rest pose.
 const REST: &str = "A_TPose";
 
@@ -53,7 +57,7 @@ fn pose_at(scene: &ufbx::Scene, anim: &ufbx::Anim, chains: &[Vec<usize>], t: f64
 /// The loops `names` from the FBX at `fbx`, on Rin's scale (`rin_hips`: Rin's hips'
 /// height), each repeated `repeats` times, with the rest pose. Each loop's speed: the
 /// planted feet's backward slide, taken as the body's forward speed.
-pub fn load(fbx: &Path, names: &[&str], rin_hips: f32, repeats: usize) -> Result<(Vec<(SourceClip, f32)>, SourceRest), String> {
+pub fn load(fbx: &Path, names: &[&str], rin_hips: f32, repeats: usize, moving: bool) -> Result<(Vec<(SourceClip, f32)>, SourceRest), String> {
     let scene = ufbx::load_file(&fbx.to_string_lossy(), ufbx::LoadOpts::default()).map_err(|e| format!("{}: {:?}", fbx.display(), e.description))?;
     let chains = chains(&scene)?;
     let rest_stack = stack(&scene, REST).ok_or_else(|| format!("{}: no {REST}", fbx.display()))?;
@@ -97,7 +101,7 @@ pub fn load(fbx: &Path, names: &[&str], rin_hips: f32, repeats: usize) -> Result
                 }
             }
         }
-        let speed = if down > 0 { (travel / (down as f32 * period / n as f32)).max(0.0) } else { 0.0 };
+        let speed = if moving && down > 0 { (travel / (down as f32 * period / n as f32)).max(0.0) } else { 0.0 };
         let mut samples = Vec::with_capacity(n * repeats);
         for k in 0..n * repeats {
             let t = k as f32 * period / n as f32;
