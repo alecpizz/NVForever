@@ -88,6 +88,9 @@ pub struct MotionMatching {
     /// A jump winding up: seconds since the key, the physics jump held back until
     /// `JUMP_WINDUP` while the hips dip.
     windup: Option<f32>,
+    /// The stride's warp (1: as captured) and the sprint's share, this frame.
+    stride: f32,
+    sprint: f32,
 }
 
 /// A jump's wind-up: the hips dip this long before the feet leave the ground, seconds,
@@ -95,9 +98,14 @@ pub struct MotionMatching {
 /// not to make the jump feel late].
 const JUMP_WINDUP: f32 = 0.1;
 const JUMP_DIP: f32 = 0.15;
-/// A full sprint plays the clips this much faster for each step of speed over the run
-/// (the captures' fastest runs are slower than a sprint) [design].
-const SPRINT_PLAYBACK: f32 = 0.7;
+/// A sprint is faster than any run captured (O3DE's and 100STYLE's top out near the
+/// game's run): of its speed over the run, this power comes from playing the clips faster
+/// (cadence) and the rest from longer strides (stride warping), as people sprint mostly
+/// by lengthening the stride [design].
+const SPRINT_CADENCE_POWER: f32 = 0.4;
+/// A full sprint lowers the hips this share of their height, for the longer strides'
+/// reach [design].
+const SPRINT_DROP: f32 = 0.05;
 
 /// The crouch's hips, lowered below the crouched clips' by this share of the standing
 /// height (100STYLE's crouches keep the hips at 91-94 % of standing, the game's sneak
@@ -184,7 +192,7 @@ fn spring_h(h: f32, w: f32, goal: f32, halflife: f32, t: f32) -> (f32, f32) {
 
 impl Default for MotionMatching {
     fn default() -> Self {
-        MotionMatching { on: false, load: Load::Idle, instance: Instance::new(), active: false, pose: Vec::new(), body_scale: 1.0, log_in: 0.0, moved: 0.0, gizmos: true, target: Vec2::ZERO, sim: Sim::default(), simulated: true, weight: 0.0, strafing: false, air: 0.0, stance: nvf_motion_match::Stance::Stand, drop: 0.0, drop_v: 0.0, land: None, leg_yaw: 0.0, windup: None }
+        MotionMatching { on: false, load: Load::Idle, instance: Instance::new(), active: false, pose: Vec::new(), body_scale: 1.0, log_in: 0.0, moved: 0.0, gizmos: true, target: Vec2::ZERO, sim: Sim::default(), simulated: true, weight: 0.0, strafing: false, air: 0.0, stance: nvf_motion_match::Stance::Stand, drop: 0.0, drop_v: 0.0, land: None, leg_yaw: 0.0, windup: None, stride: 1.0, sprint: 0.0 }
     }
 }
 
@@ -396,7 +404,12 @@ pub fn drive(
     let gait = (if intent.walk { speeds.walk } else { run }) * crouch;
     let gait = gait + sprint_share * (run * sprint_speed - gait);
     let speed = gait * push.length().min(1.0);
-    mm.instance.time_scale = 1.0 + SPRINT_PLAYBACK * sprint_share * (sprint_speed - 1.0).max(0.0);
+    // Over the run by `ratio`: `cadence × stride = ratio`.
+    let ratio = 1.0 + sprint_share * (sprint_speed - 1.0).max(0.0);
+    let cadence = ratio.powf(SPRINT_CADENCE_POWER);
+    mm.instance.time_scale = cadence;
+    mm.stride = ratio / cadence;
+    mm.sprint = sprint_share;
     // A jump winds up: the key held back while the hips dip, then let through.
     match mm.windup {
         None if intent.jump && grounded => {
@@ -508,8 +521,11 @@ pub fn drive(
             }
             None => 0.0,
         };
-        let MotionMatching { pose, drop, .. } = &mut *mm;
-        legs.lower_hips(pose, *drop + dip + windup);
+        let sprint_drop = SPRINT_DROP * h * mm.sprint;
+        let MotionMatching { pose, drop, stride, .. } = &mut *mm;
+        // Longer strides first, then the hips lowered over the feet where they are.
+        legs.warp_stride(pose, Vec3::Y, *stride);
+        legs.lower_hips(pose, *drop + dip + windup + sprint_drop);
     }
     mm.log_in -= dt;
     if mm.log_in <= 0.0 {
@@ -517,10 +533,11 @@ pub fn drive(
         let i = &mm.instance;
         let v = Vec2::from(root.velocity).length();
         info!(
-            "motion matching: clip {} at {:.1} s ×{:.2}, {:.0} units a second, heading {:.0}°, cost {:.2} over {} frames, {} jumps, {:.0} units moved{}",
+            "motion matching: clip {} at {:.1} s ×{:.2} stride ×{:.2}, {:.0} units a second, heading {:.0}°, cost {:.2} over {} frames, {} jumps, {:.0} units moved{}",
             i.clip_name(&db),
             i.cur.time,
             i.time_scale,
+            mm.stride,
             v,
             player.heading.to_degrees(),
             i.last_cost,

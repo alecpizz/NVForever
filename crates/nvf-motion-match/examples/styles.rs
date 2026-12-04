@@ -66,6 +66,25 @@ fn main() {
             println!("IK {}: hips dropped {dropped:.1} of {:.1}, feet moved at most {worst:.2}", c.name, rig.hips_height);
         }
     }
+    if let Some(rig) = &db.legs {
+        let ([lf, rf], hips) = rig.feet_and_hips();
+        if let Some(c) = db.clips.iter().find(|c| c.name == "Run1") {
+            let (mut spread0, mut spread1, mut worst) = (0.0f32, 0.0f32, 0.0f32);
+            for p in c.pose.iter().step_by(5) {
+                let w0 = rig.world(p);
+                let mut q = p.clone();
+                rig.warp_stride(&mut q, Vec3::Y, 1.25);
+                let w1 = rig.world(&q);
+                spread0 = spread0.max((w0[lf].0.y - w0[rf].0.y).abs());
+                spread1 = spread1.max((w1[lf].0.y - w1[rf].0.y).abs());
+                for f in [lf, rf] {
+                    let want = w0[f].0 + Vec3::Y * (w0[f].0 - w0[hips].0).y * 0.25;
+                    worst = worst.max((w1[f].0 - want).length());
+                }
+            }
+            println!("stride Run1: widest spread {spread0:.1} -> {spread1:.1} (x{:.2}), worst miss {worst:.1}", spread1 / spread0);
+        }
+    }
     for c in &db.clips {
         // The root's mean move in its own frame, and the pelvis height, over the clip.
         let n = c.len.saturating_sub(1).max(1);

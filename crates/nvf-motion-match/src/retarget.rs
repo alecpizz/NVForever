@@ -274,13 +274,38 @@ impl LegRig {
             return;
         }
         let before = self.world(pose);
+        let targets = self.legs.map(|l| before[self.out[l[2]]]);
         let hips = self.out[self.hips];
         let pr = self.parents[hips].map_or(Quat::IDENTITY, |p| before[p].1);
         pose[self.hips].0 -= pr.inverse() * Vec3::new(0.0, 0.0, drop);
+        self.reach(pose, targets);
+    }
+
+    /// Stride warping [engineering choice, as games do for speeds the capture lacks]:
+    /// each foot moved along `forward` (model space) away from the hips by `stride - 1`
+    /// of its distance along it, the legs bent (two-bone IK) to reach it, the foot turned
+    /// as it was. With the clip played `cadence` times faster, the planted foot keeps
+    /// still under a body moving `cadence × stride` times the clip's speed.
+    pub fn warp_stride(&self, pose: &mut [(Vec3, Quat)], forward: Vec3, stride: f32) {
+        if (stride - 1.0).abs() < 1e-3 {
+            return;
+        }
+        let w = self.world(pose);
+        let h = w[self.out[self.hips]].0;
+        let f = forward.normalize_or_zero();
+        let targets = self.legs.map(|l| {
+            let (p, r) = w[self.out[l[2]]];
+            (p + f * (p - h).dot(f) * (stride - 1.0), r)
+        });
+        self.reach(pose, targets);
+    }
+
+    /// Bend each leg so its foot reaches its target (model space), turned as given.
+    fn reach(&self, pose: &mut [(Vec3, Quat)], targets: [(Vec3, Quat); 2]) {
         let mut w = self.world(pose);
-        for [ta, tb, tc] in self.legs {
+        for ([ta, tb, tc], (t, foot_rot)) in self.legs.into_iter().zip(targets) {
             let (ia, ib, ic) = (self.out[ta], self.out[tb], self.out[tc]);
-            let (a, b, c, t) = (w[ia].0, w[ib].0, w[ic].0, before[ic].0);
+            let (a, b, c) = (w[ia].0, w[ib].0, w[ic].0);
             let (lab, lcb) = ((b - a).length(), (b - c).length());
             if lab < 1e-3 || lcb < 1e-3 {
                 continue;
@@ -305,7 +330,7 @@ impl LegRig {
             pose[tb].1 = (pose[tb].1 * r1).normalize();
             // The foot keeps its turn in the model.
             w = self.world(pose);
-            pose[tc].1 = (w[ib].1.inverse() * before[ic].1).normalize();
+            pose[tc].1 = (w[ib].1.inverse() * foot_rot).normalize();
         }
     }
 }
