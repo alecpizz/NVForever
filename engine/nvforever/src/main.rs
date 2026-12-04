@@ -204,6 +204,7 @@ mod pipboy_check;
 mod pipboy_controls;
 mod pipboy_ready;
 mod player_body;
+mod motion_match;
 mod stealth_field;
 mod stray_commands;
 mod post;
@@ -1135,6 +1136,15 @@ struct Args {
     /// full-screen picture (scope_view.rs, a test version); a switch of the settings page.
     #[arg(long, requires = "play")]
     scope_3d: bool,
+    /// Motion matching for the third-person player: O3DE's sample motion capture picked
+    /// and played by a port of O3DE's MotionMatching gem (motion_match.rs, experimental);
+    /// a switch of the settings page.
+    #[arg(long, requires = "play")]
+    motion_matching: bool,
+    /// Don't draw the motion-matching debug gizmos (the trajectories, the feet and their
+    /// velocities), on by default while motion matching drives.
+    #[arg(long, requires = "play")]
+    no_motion_matching_gizmos: bool,
     /// Do not turn actors' heads to the player and to NPCs near them (head_look.rs,
     /// docs/spec-notes/actors.md §12).
     #[arg(long)]
@@ -2684,6 +2694,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(vigor_view::VigorViewPlugin);
             app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: !args.no_weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin, pipboy_check::PipBoyCheckPlugin));
             app.insert_resource(nvf_play::aim_zoom::Scope3d { on: args.scope_3d, lens: false });
+            app.add_plugins(motion_match::MotionMatchingPlugin);
+            let mut mm = app.world_mut().resource_mut::<motion_match::MotionMatching>();
+            mm.on = args.motion_matching;
+            mm.gizmos = !args.no_motion_matching_gizmos;
             // Advanced Movement's parts are off unless switched on, Advanced Recoil on under
             // the Global Toggle [design: the owner, 2026-11-16, "make sure all advanced
             // movement features are off by default except the improved/advanced recoil"];

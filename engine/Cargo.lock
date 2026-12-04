@@ -5230,6 +5230,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvf-motion-match"
+version = "0.9.0"
+dependencies = [
+ "glam 0.33.12",
+ "rayon",
+ "serde_json",
+ "ufbx",
+]
+
+[[package]]
 name = "nvf-nat"
 version = "0.9.0"
 dependencies = [
@@ -5380,6 +5390,7 @@ dependencies = [
  "nvf-assets",
  "nvf-coop",
  "nvf-dlss-files",
+ "nvf-motion-match",
  "nvf-play",
  "nvf-rtgi",
  "nvf-signal",
@@ -7734,6 +7745,15 @@ name = "typewit"
 version = "1.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "214ca0b2191785cbc06209b9ca1861e048e39b5ba33574b3cedd58363d5bb5f6"
+
+[[package]]
+name = "ufbx"
+version = "0.11.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "260522f1eb74139f0e78b29dd82a58e5437d728c5498024a39e5af7282694240"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "unarray"

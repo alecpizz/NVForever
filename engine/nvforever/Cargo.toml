@@ -37,6 +37,8 @@ nvf-rtgi.workspace = true
 nvf-coop.workspace = true
 # Online lobby codes as players type them (co-op's join screen, coop/connect.rs).
 nvf-signal = { path = "../../crates/nvf-signal" }
+# Motion matching for the player (experimental): a port of O3DE's MotionMatching gem.
+nvf-motion-match = { path = "../../crates/nvf-motion-match" }
 # The matchmaking service run inside the game for offline tests (NVF_COOP_SIGNAL=local,
 # coop/test_service.rs): the stand-in with the Worker's rules on a loopback port.
 nvf-signal-server = { path = "../../crates/nvf-signal-server" }

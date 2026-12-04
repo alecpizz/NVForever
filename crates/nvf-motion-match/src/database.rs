@@ -1,0 +1,308 @@
+//! The motion database: every clip sampled at 30 Hz, each sample's features (the gem's
+//! feature matrix, one row a sample), its pose on the game's skeleton and its root on the
+//! ground; the frames a search may pick, and the KD-tree over them.
+
+use crate::kdtree::KdTree;
+use crate::retarget::{root_frame, Retarget, TargetSkeleton};
+use crate::source::{self, Joint, SourceClip};
+use crate::trajectory::{self, FUTURE_SAMPLES, FUTURE_TIME, PAST_SAMPLES, PAST_TIME};
+use crate::{dir_to_local, forward, to_local, wrap, SAMPLE_RATE};
+use glam::{Quat, Vec2, Vec3};
+use std::path::Path;
+
+/// Trajectory samples a row holds: past, the present, future.
+pub const TRAJ_SAMPLES: usize = PAST_SAMPLES + 1 + FUTURE_SAMPLES;
+/// Columns of a trajectory sample: position (2) and facing (2).
+pub const TRAJ_COMPONENTS: usize = 4;
+/// Column offsets of the default schema's features.
+pub const COL_TRAJ: usize = 0;
+pub const COL_L_FOOT_POS: usize = TRAJ_SAMPLES * TRAJ_COMPONENTS;
+pub const COL_R_FOOT_POS: usize = COL_L_FOOT_POS + 3;
+pub const COL_L_FOOT_VEL: usize = COL_R_FOOT_POS + 3;
+pub const COL_R_FOOT_VEL: usize = COL_L_FOOT_VEL + 3;
+pub const COL_PELVIS_VEL: usize = COL_R_FOOT_VEL + 3;
+/// Columns a row has (59, as the gem's default schema).
+pub const COLUMNS: usize = COL_PELVIS_VEL + 3;
+/// The pose features (in the KD-tree): every column after the trajectory.
+pub const KD_FROM: usize = COL_L_FOOT_POS;
+/// Cost factors of the pose features, in column order (`FeatureSchemaDefault.cpp`).
+pub const POSE_FEATURES: [(usize, f32); 5] = [(COL_L_FOOT_POS, 1.0), (COL_R_FOOT_POS, 1.0), (COL_L_FOOT_VEL, 0.75), (COL_R_FOOT_VEL, 0.75), (COL_PELVIS_VEL, 1.0)];
+
+/// The row's column of a past trajectory point `i` (0 now … 3 oldest): the gem stores
+/// them oldest first.
+pub fn past_column(i: usize) -> usize {
+    COL_TRAJ + (PAST_SAMPLES - 1 - i) * TRAJ_COMPONENTS
+}
+
+/// The row's column of future trajectory point `i` (0 now … 5 farthest).
+pub fn future_column(i: usize) -> usize {
+    COL_TRAJ + (PAST_SAMPLES + 1 + i) * TRAJ_COMPONENTS
+}
+
+/// The KD-tree's limits (the controllable character's anim graph).
+#[derive(Debug, Clone, Copy)]
+pub struct BuildSettings {
+    pub max_depth: usize,
+    pub min_frames: usize,
+}
+
+impl Default for BuildSettings {
+    fn default() -> Self {
+        BuildSettings { max_depth: 15, min_frames: 1000 }
+    }
+}
+
+/// One clip in the database.
+#[derive(Debug, Clone)]
+pub struct ClipData {
+    pub name: String,
+    /// Row of its first sample.
+    pub start: usize,
+    pub len: usize,
+    pub duration: f32,
+    /// The root on the ground at each sample: position (target units) and heading.
+    pub root: Vec<(Vec2, f32)>,
+    /// The pose of each sample: local transforms of [`Database::bones`].
+    pub pose: Vec<Vec<(Vec3, Quat)>>,
+}
+
+impl ClipData {
+    /// The root at a time (between samples by blending).
+    pub fn root_at(&self, t: f32) -> (Vec2, f32) {
+        let (i, j, f) = self.between(t);
+        let (a, b) = (self.root[i], self.root[j]);
+        (a.0.lerp(b.0, f), a.1 + wrap(b.1 - a.1) * f)
+    }
+
+    /// The pose at a time.
+    pub fn pose_at(&self, t: f32, out: &mut Vec<(Vec3, Quat)>) {
+        let (i, j, f) = self.between(t);
+        out.clear();
+        out.extend(self.pose[i].iter().zip(&self.pose[j]).map(|(a, b)| (a.0.lerp(b.0, f), a.1.slerp(b.1, f))));
+    }
+
+    /// The root's move from `t0` to `t1`, in its frame at `t0`: (right, forward) and the
+    /// turn (compass radians).
+    pub fn root_delta(&self, t0: f32, t1: f32) -> (Vec2, f32) {
+        let (p0, h0) = self.root_at(t0);
+        let (p1, h1) = self.root_at(t1);
+        (to_local(p0, h0, p1), wrap(h1 - h0))
+    }
+
+    fn between(&self, t: f32) -> (usize, usize, f32) {
+        let x = (t.clamp(0.0, self.duration) * SAMPLE_RATE).max(0.0);
+        let i = (x.floor() as usize).min(self.len - 1);
+        let j = (i + 1).min(self.len - 1);
+        (i, j, x - i as f32)
+    }
+}
+
+pub struct Database {
+    pub clips: Vec<ClipData>,
+    /// The feature matrix, [`COLUMNS`] values a row, a row a sample.
+    pub features: Vec<f32>,
+    /// The clip of each row.
+    pub row_clip: Vec<u16>,
+    /// The rows a search may pick (samples outside the discard ranges).
+    pub frames: Vec<u32>,
+    pub kd: KdTree,
+    /// The skeleton bones a pose writes, parents first.
+    pub bones: Vec<usize>,
+    /// Target units per source centimetre.
+    pub scale: f32,
+    /// Metres per target unit: the features are in metres, as the gem's (its costs mix
+    /// squared and absolute residuals, so the unit sets their balance).
+    pub metres: f32,
+    /// Bones the bone map names that the skeleton lacks.
+    pub missing: Vec<&'static str>,
+}
+
+impl Database {
+    /// Load the gem's controllable-character clips from `assets` and build the database
+    /// for `skel`.
+    pub fn load(assets: &Path, skel: &TargetSkeleton, settings: BuildSettings) -> Result<Database, String> {
+        let clips = source::load_clips(assets, &crate::CONTROLLABLE_CLIPS)?;
+        let first = assets.join("Animations").join(format!("{}.fbx", crate::CONTROLLABLE_CLIPS[0]));
+        let rest = source::load_rest(&first)?;
+        let retarget = Retarget::new(skel, &rest, &crate::retarget::RIN_TO_BIP01)?;
+        Ok(Database::build(&clips, &retarget, settings))
+    }
+
+    pub fn build(clips: &[SourceClip], retarget: &Retarget, settings: BuildSettings) -> Database {
+        use rayon::prelude::*;
+        let scale = retarget.scale;
+        let metres = 0.01 / scale;
+        let mut start = 0;
+        let mut out = Vec::with_capacity(clips.len());
+        for c in clips {
+            out.push(start);
+            start += c.samples.len();
+        }
+        let rows = start;
+        let built: Vec<(ClipData, Vec<f32>)> = clips
+            .par_iter()
+            .zip(out.par_iter())
+            .map(|(c, &start)| {
+                let root: Vec<(Vec2, f32)> = c.samples.iter().map(|s| {
+                    let (p, h) = root_frame(&s[source::ROOT]);
+                    (p * scale, h)
+                }).collect();
+                let data = ClipData { name: c.name.clone(), start, len: c.samples.len(), duration: c.duration(), root, pose: retarget.clip(c) };
+                let mut f = vec![0.0; c.samples.len() * COLUMNS];
+                for i in 0..c.samples.len() {
+                    features_of(c, &data, i, scale, metres, &mut f[i * COLUMNS..(i + 1) * COLUMNS]);
+                }
+                (data, f)
+            })
+            .collect();
+        let mut features = Vec::with_capacity(rows * COLUMNS);
+        let mut row_clip = Vec::with_capacity(rows);
+        let mut frames = Vec::new();
+        let mut data = Vec::with_capacity(clips.len());
+        for (k, (d, f)) in built.into_iter().enumerate() {
+            features.extend_from_slice(&f);
+            row_clip.extend(std::iter::repeat_n(k as u16, d.len));
+            let discard = &clips[k].discard;
+            frames.extend((0..d.len).filter(|&i| {
+                let t = i as f32 / SAMPLE_RATE;
+                !discard.iter().any(|&(a, b)| t >= a && t <= b)
+            }).map(|i| (d.start + i) as u32));
+            data.push(d);
+        }
+        let kd = KdTree::build(&frames, COLUMNS - KD_FROM, settings.max_depth, settings.min_frames, |r, d| features[r as usize * COLUMNS + KD_FROM + d]);
+        Database { clips: data, features, row_clip, frames, kd, bones: retarget.out.clone(), scale, metres, missing: retarget.missing().to_vec() }
+    }
+
+    pub fn row(&self, r: usize) -> &[f32] {
+        &self.features[r * COLUMNS..(r + 1) * COLUMNS]
+    }
+
+    /// The row of a clip's sample nearest a time.
+    pub fn row_at(&self, clip: usize, t: f32) -> usize {
+        let c = &self.clips[clip];
+        c.start + ((t.clamp(0.0, c.duration) * SAMPLE_RATE).round() as usize).min(c.len - 1)
+    }
+
+    /// Seconds of motion a search may pick from.
+    pub fn seconds(&self) -> f32 {
+        self.frames.len() as f32 / SAMPLE_RATE
+    }
+
+    /// The trajectory part of a query (the gem's `FeatureTrajectory::FillQueryVector`):
+    /// the control points in the character's frame (at `pos` facing `heading`).
+    pub fn fill_trajectory(&self, query: &mut [f32], q: &trajectory::Query, pos: Vec2, heading: f32) {
+        let m = self.metres;
+        let mut put = |col: usize, p: &trajectory::ControlPoint| {
+            let l = to_local(pos, heading, p.pos) * m;
+            let f = dir_to_local(heading, p.facing);
+            query[col..col + 4].copy_from_slice(&[l.x, l.y, f.x, f.y]);
+        };
+        for (i, p) in q.past.iter().enumerate() {
+            put(past_column(i), p);
+        }
+        for (i, p) in q.future.iter().enumerate() {
+            put(future_column(i), p);
+        }
+        // The present sample is never costed; keep it at the origin facing ahead.
+        let mid = COL_TRAJ + PAST_SAMPLES * TRAJ_COMPONENTS;
+        query[mid..mid + 4].copy_from_slice(&[0.0, 0.0, 0.0, 1.0]);
+    }
+
+    /// The gem's frame cost: the pose features' squared distances by their factors, and
+    /// the past and future trajectory costs by theirs.
+    pub fn cost(&self, row: usize, query: &[f32]) -> f32 {
+        let r = self.row(row);
+        let mut cost = 0.0;
+        for &(col, k) in &POSE_FEATURES {
+            let d = Vec3::from_slice(&r[col..col + 3]) - Vec3::from_slice(&query[col..col + 3]);
+            cost += d.length_squared() * k;
+        }
+        cost += trajectory_cost(r, query, PAST_SAMPLES, past_column) * trajectory::PAST_COST;
+        cost += trajectory_cost(r, query, FUTURE_SAMPLES, future_column) * trajectory::FUTURE_COST;
+        cost
+    }
+}
+
+/// `FeatureTrajectory::CalculateCost`, absolute residuals: from the second point on, the
+/// distance to the query's point, the difference of the steps from the previous points
+/// and twice the facing difference.
+fn trajectory_cost(r: &[f32], q: &[f32], n: usize, col: fn(usize) -> usize) -> f32 {
+    let mut cost = 0.0;
+    let (mut last_q, mut last_s) = (Vec2::ZERO, Vec2::ZERO);
+    for i in 0..n {
+        let c = col(i);
+        let s = Vec2::new(r[c], r[c + 1]);
+        let p = Vec2::new(q[c], q[c + 1]);
+        if i != 0 {
+            let pos = (s - p).length();
+            let delta = ((p - last_q) - (s - last_s)).length();
+            let facing = direction_difference(Vec2::new(r[c + 2], r[c + 3]), Vec2::new(q[c + 2], q[c + 3]));
+            cost += pos + delta + facing * 2.0;
+        }
+        last_q = p;
+        last_s = s;
+    }
+    cost
+}
+
+/// `Feature::GetNormalizedDirectionDifference`: 0 for the same direction, 1 for opposite.
+fn direction_difference(a: Vec2, b: Vec2) -> f32 {
+    let dot = a.normalize_or_zero().dot(b.normalize_or_zero());
+    ((2.0 - (1.0 + dot)) * 0.5).abs()
+}
+
+/// One sample's features (`ExtractFeatureValues` of each feature).
+fn features_of(c: &SourceClip, d: &ClipData, i: usize, scale: f32, m: f32, row: &mut [f32]) {
+    let t = i as f32 / SAMPLE_RATE;
+    let (pos, h) = d.root[i];
+    let mut put = |col: usize, at: f32| {
+        let (p, ph) = d.root_at(at);
+        let l = to_local(pos, h, p) * m;
+        let f = dir_to_local(h, forward(ph));
+        row[col..col + 4].copy_from_slice(&[l.x, l.y, f.x, f.y]);
+    };
+    for k in 0..PAST_SAMPLES {
+        put(past_column(k), t - k as f32 * PAST_TIME / (PAST_SAMPLES - 1) as f32);
+    }
+    for k in 0..FUTURE_SAMPLES {
+        put(future_column(k), t + k as f32 * FUTURE_TIME / (FUTURE_SAMPLES - 1) as f32);
+    }
+    put(COL_TRAJ + PAST_SAMPLES * TRAJ_COMPONENTS, t);
+    // Joints relative to the root joint (its place on the ground and heading).
+    let root_z = c.samples[i][source::ROOT].pos.z;
+    let inv = crate::retarget::heading_rot(h).inverse();
+    let rel = |j: &Joint| inv * (j.pos * scale - pos.extend(root_z * scale)) * m;
+    let s = &c.samples[i];
+    row[COL_L_FOOT_POS..COL_L_FOOT_POS + 3].copy_from_slice(&rel(&s[source::L_FOOT]).to_array());
+    row[COL_R_FOOT_POS..COL_R_FOOT_POS + 3].copy_from_slice(&rel(&s[source::R_FOOT]).to_array());
+    let (a, b) = (i.saturating_sub(1), (i + 1).min(c.samples.len() - 1));
+    let span = (b - a).max(1) as f32 / SAMPLE_RATE;
+    let vel = |j: usize| inv * ((c.samples[b][j].pos - c.samples[a][j].pos) * scale * m / span);
+    row[COL_L_FOOT_VEL..COL_L_FOOT_VEL + 3].copy_from_slice(&vel(source::L_FOOT).to_array());
+    row[COL_R_FOOT_VEL..COL_R_FOOT_VEL + 3].copy_from_slice(&vel(source::R_FOOT).to_array());
+    row[COL_PELVIS_VEL..COL_PELVIS_VEL + 3].copy_from_slice(&vel(source::PELVIS).to_array());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_has_the_gems_59_columns() {
+        assert_eq!(COLUMNS, 59);
+        assert_eq!(past_column(0), 12);
+        assert_eq!(past_column(3), 0);
+        assert_eq!(future_column(0), 20);
+        assert_eq!(future_column(5), 40);
+    }
+
+    #[test]
+    fn trajectory_cost_is_zero_on_a_match() {
+        let row: Vec<f32> = (0..COLUMNS).map(|i| (i as f32 * 0.37).sin()).collect();
+        assert_eq!(trajectory_cost(&row, &row, FUTURE_SAMPLES, future_column), 0.0);
+        let mut q = row.clone();
+        q[future_column(2)] += 1.0;
+        assert!(trajectory_cost(&row, &q, FUTURE_SAMPLES, future_column) > 0.0);
+        assert!((direction_difference(Vec2::Y, -Vec2::Y) - 1.0).abs() < 1e-6);
+    }
+}

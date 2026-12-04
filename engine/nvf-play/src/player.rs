@@ -376,6 +376,20 @@ impl Status {
     }
 }
 
+/// The player moved by an animation's root instead of the keys (nvforever's motion
+/// matching, experimental): written each frame before the physics. While `active`, the
+/// walking step on the ground takes `velocity` (game x, y, units a second) as the
+/// player's own, the third-person camera stays detached and the heading is the
+/// animation's ([`crate::control::detach_camera`] leaves it alone).
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub struct RootMotion {
+    pub active: bool,
+    pub velocity: [f32; 2],
+}
+
+/// `step`'s last parameters: the tweaks, the control state and the root motion.
+type StepExtras<'w> = (Option<Res<'w, crate::tweaks::TweakSettings>>, Option<ResMut<'w, PlayerControl>>, Option<Res<'w, RootMotion>>);
+
 /// Within `PlaySet::Physics`, after the character has moved and before the camera is
 /// placed: where a player body poses itself and writes [`Player::body_eye`].
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -421,6 +435,7 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MoveIntent>()
             .init_resource::<SneakBoundingBox>()
+            .init_resource::<RootMotion>()
             .add_message::<crate::rumble::Landed>()
             .init_resource::<Controls>()
             .init_resource::<Status>()
@@ -1605,7 +1620,7 @@ fn step(
     (mut seat, mut landed): (ResMut<crate::furniture::PlayerSeat>, MessageWriter<crate::rumble::Landed>),
     (mut blocks, noclip, mut inertia): (Option<ResMut<crate::blocking::ActorBlocks>>, Res<NoClip>, ResMut<crate::inertia::MovementInertia>),
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
-    (tweaks, mut control): (Option<Res<crate::tweaks::TweakSettings>>, Option<ResMut<PlayerControl>>),
+    (tweaks, mut control, root_motion): StepExtras,
 ) {
     if *state.get() != PlayState::Playing {
         // No time reaches the stepper while not playing, so nothing steps; its remainder is
@@ -1750,6 +1765,11 @@ fn step(
                     v
                 }
             }
+        } else if let Some(root_motion) = root_motion.as_deref().filter(|r| r.active && c.grounded) {
+            // An animation's root carries the player (`RootMotion`): its speed is the
+            // clip's, so none of the paces below apply; an attack's travel still adds.
+            *stroke_time = 0.0;
+            [root_motion.velocity[0] + carry[0], root_motion.velocity[1] + carry[1], 0.0]
         } else {
             *stroke_time = 0.0;
             // Crippled legs slow the player (combat C8) [design].

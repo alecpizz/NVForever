@@ -957,12 +957,15 @@ pub fn detach_camera(
     mut player: ResMut<Player>,
     mut intent: ResMut<MoveIntent>,
     mut spin: Local<f32>,
+    root_motion: Option<Res<crate::player::RootMotion>>,
 ) {
     if *state.get() != PlayState::Playing {
         return;
     }
     let c = *control;
-    let free = switch.0 && c.pov == Pov::Third && !c.weapon_out && c.portrait.is_none() && !c.cinematic && seat.hold.is_none() && !driven.is_some_and(|d| d.0);
+    // An animation turning the player (`RootMotion`) needs the camera off its back too.
+    let rooted = root_motion.is_some_and(|r| r.active);
+    let free = (switch.0 || rooted) && c.pov == Pov::Third && !c.weapon_out && c.portrait.is_none() && !c.cinematic && seat.hold.is_none() && !driven.is_some_and(|d| d.0);
     if free != c.orbit.free {
         let o = &mut control.orbit;
         o.free = free;
@@ -974,7 +977,8 @@ pub fn detach_camera(
         }
         info!("third-person camera: {}", if free { "detached, the player turns to the way they move" } else { "behind the player again" });
     }
-    if !free {
+    if !free || rooted {
+        // The animation turns the player and moves it (`RootMotion`): nothing to steer.
         *spin = 0.0;
         return;
     }

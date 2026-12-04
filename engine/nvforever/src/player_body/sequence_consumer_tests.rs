@@ -319,6 +319,7 @@ fn pose_frame_with_pipboy_dt(
                 check: None,
                 sway: SwayPose::NONE,
                 sights: None,
+                motion_matched: None,
             },
             &mut ctx,
             (&mut transforms, &parents),

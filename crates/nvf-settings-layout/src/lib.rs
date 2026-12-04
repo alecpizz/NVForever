@@ -1064,7 +1064,7 @@ pub const SECTIONS: &[Section] = &[
             "tweak-region-borders-message-only",
         ],
     ),
-    section("Debug", None, &["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe", "scope-3d"]),
+    section("Debug", None, &["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe", "scope-3d", "motion-matching", "motion-matching-gizmos"]),
 ];
 
 /// Rows that cannot apply while another row is off: (the row, the row it needs, why), the
@@ -1075,6 +1075,7 @@ pub const SECTIONS: &[Section] = &[
 pub const NEEDS: &[(&str, &str, &str)] = &[
     ("subsurface-scattering", "physical-pbr", "Needs Physical Lighting."),
     ("dialogue-recentre", "dialogue-look", "Needs Turn to Each Other."),
+    ("motion-matching-gizmos", "motion-matching", "Needs Motion Matching (Experimental)."),
     // What only a co-op game uses greys with the Co-op switch off (#4875); a name tag's
     // distances say Co-op first, then the name tags' own switch.
     ("name-tags", "coop", "Needs Co-op."),

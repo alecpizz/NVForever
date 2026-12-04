@@ -2516,6 +2516,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvf-motion-match"
+version = "0.9.0"
+dependencies = [
+ "glam 0.33.12",
+ "rayon",
+ "serde_json",
+ "ufbx",
+]
+
+[[package]]
 name = "nvf-nat"
 version = "0.9.0"
 dependencies = [
@@ -4235,6 +4245,15 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "ufbx"
+version = "0.11.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "260522f1eb74139f0e78b29dd82a58e5437d728c5498024a39e5af7282694240"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "unarray"

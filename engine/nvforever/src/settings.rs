@@ -217,6 +217,40 @@ pub fn register(app: &mut App) {
                 slider: None,
             },
         );
+        add_setting(
+            app,
+            Setting {
+                key: "motion-matching",
+                group: GROUP_MENUS,
+                label: "Motion matching (experimental)",
+                note: "On: in third person with the weapon away, the body walks and runs by matched motion capture (O3DE's sample set, which you supply). Off: the original's clips.",
+                switches: "--motion-matching",
+                get: |w| w.get_resource::<crate::motion_match::MotionMatching>().is_some_and(|m| m.on),
+                set: |w, on| {
+                    if let Some(mut m) = w.get_resource_mut::<crate::motion_match::MotionMatching>() {
+                        m.on = on;
+                    }
+                },
+                slider: None,
+            },
+        );
+        add_setting(
+            app,
+            Setting {
+                key: "motion-matching-gizmos",
+                group: GROUP_MENUS,
+                label: "Motion matching gizmos",
+                note: "On: while motion matching drives, its paths are drawn: behind, wanted, the clip's own, and the feet with their speeds.",
+                switches: "--no-motion-matching-gizmos",
+                get: |w| w.get_resource::<crate::motion_match::MotionMatching>().is_some_and(|m| m.gizmos),
+                set: |w, on| {
+                    if let Some(mut m) = w.get_resource_mut::<crate::motion_match::MotionMatching>() {
+                        m.gizmos = on;
+                    }
+                },
+                slider: None,
+            },
+        );
     }
     register_picture_rows(app);
     register_display(app);

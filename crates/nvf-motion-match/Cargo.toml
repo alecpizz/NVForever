@@ -1,0 +1,12 @@
+[package]
+name = "nvf-motion-match"
+description = "Motion matching for the player's locomotion: a port of O3DE's MotionMatching gem (Apache-2.0 OR MIT), driven by O3DE's sample motion capture retargeted onto the game's skeleton (headless, experimental)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam = "0.33"
+ufbx = "0.11"
+serde_json.workspace = true
+rayon = "1"

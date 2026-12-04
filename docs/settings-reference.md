@@ -2200,3 +2200,34 @@ brightness, beam and shadows), on their body, and see it change as they change t
   is not known yet keep the picture.
 - Command-line switches: `--scope-3d`
 - Registered in `engine/nvforever/src/settings.rs`
+
+### `motion-matching`: Motion matching (experimental)
+
+- On the page: On: in third person with the weapon away, the body walks and runs by matched
+  motion capture (O3DE's sample set, which you supply). Off: the original's clips.
+- In full: Experimental: off by default. On: in third person, on the ground, with the
+  weapon away, the player's locomotion is motion matching ported from O3DE's
+  MotionMatching gem, searching O3DE's sample motion capture (retargeted onto the game's
+  skeleton): the movement keys set a target ahead of the player as the camera sees it,
+  and the matched clip's root moves and turns the player; the camera stays detached. The
+  capture is not shipped: point `NVF_MOTION_MATCH_DATA` at a folder holding the gem's
+  `Animations/*.fbx` (or an O3DE checkout), else it is looked for in `motion-matching` in
+  NVForever's home. Drawing the weapon, jumping, swimming or first person hand the player
+  back to the original's clips. Not in the original.
+- Command-line switches: `--motion-matching`
+- More: `crates/nvf-motion-match/src/lib.rs`
+- Registered in `engine/nvforever/src/settings.rs` (driven by `engine/nvforever/src/motion_match.rs`)
+
+### `motion-matching-gizmos`: Motion matching gizmos
+
+- On the page: On: while motion matching drives, its paths are drawn: behind, wanted, the
+  clip's own, and the feet with their speeds.
+- In full: On by default; greyed while Motion matching is off. While motion matching
+  drives the player, its debug drawing, as the O3DE gem draws its features: the path
+  behind the player (the trajectory history, grey), the query's past control points (blue)
+  and wanted future ones (green) with their facing arrows, the target (a yellow cross),
+  the playing frame's own trajectory from the database (orange), and the playing frame's
+  foot positions with the feet's velocities (left red, right cyan) and the pelvis's
+  velocity (white). Not in the original.
+- Command-line switches: `--no-motion-matching-gizmos`
+- Registered in `engine/nvforever/src/settings.rs` (drawn by `engine/nvforever/src/motion_match.rs`)

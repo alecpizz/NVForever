@@ -37,7 +37,8 @@
 //!   and back. Not a game behaviour.
 //! - `NVF_PLAY_TEST_LOOK=<seconds>:<heading deg>:<pitch deg>[,...]` turns the view (the
 //!   compass heading, 0 north, 90 east; the pitch, negative looks down) at those times,
-//!   as if the mouse had moved there (ignored, as the mouse is, while an animation
+//!   as if the mouse had moved there (a detached third-person camera turns, the player
+//!   does not) (ignored, as the mouse is, while an animation
 //!   drives the view, `player::ViewDriven`; and while a zoomed conversation locks the view,
 //!   `dialogue_look::view_locked`).
 //! - `NVF_PLAY_TEST_GOTO=<seconds>:<x>:<y>:<z>[,...]` puts the player's feet on whatever
@@ -926,7 +927,7 @@ fn goto_and_look(
     locks: Res<crate::control::ControlLocks>,
     mut stats: ResMut<crate::control::LockStats>,
     (driven, kill_cam): (Option<Res<crate::player::ViewDriven>>, Option<Res<crate::kill_cam::KillCam>>),
-    (state, zoom): (Res<State<crate::PlayState>>, Option<Res<crate::dialogue_zoom::DialogueZoom>>),
+    (state, zoom, mut control): (Res<State<crate::PlayState>>, Option<Res<crate::dialogue_zoom::DialogueZoom>>, Option<ResMut<PlayerControl>>),
 ) {
     let now = time.elapsed_secs();
     if phys.player.is_some() {
@@ -974,6 +975,13 @@ fn goto_and_look(
             continue;
         }
         info!("test aid: look heading {:.1} pitch {:.1}", h.to_degrees(), p.to_degrees());
+        // As the mouse: a detached third-person camera turns and the player does not
+        // (`crate::control::detach_camera`), so the view, not the body, takes the heading.
+        if let Some(o) = control.as_deref_mut().map(|c| &mut c.orbit).filter(|o| o.free) {
+            o.yaw = crate::control::wrap_angle(h - player.heading);
+            player.pitch = p;
+            continue;
+        }
         (player.heading, player.pitch) = (h, p);
     }
 }
