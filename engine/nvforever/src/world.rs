@@ -158,6 +158,11 @@ impl WorldData {
                 self.persistent_by_grid.entry(cell_of(p.position[0], p.position[1])).or_default().push(r);
             }
         }
+        // The seamless world: the placed interiors' references are drawn with the squares
+        // they stand in (fnv_world::relocate).
+        for (g, r) in fnv_world::relocate::grid_refs(self.lo, self.schema, world) {
+            self.persistent_by_grid.entry(g).or_default().push(r);
+        }
     }
 
     pub fn grid_cell(&self, g: (i32, i32)) -> Option<&fnv_world::Cell> {

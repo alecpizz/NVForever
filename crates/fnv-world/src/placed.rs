@@ -124,10 +124,18 @@ pub fn placement(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<Placement>
     let emittance = f.formid(b"XEMI", lo).filter(|&e| e != 0);
     let imposter = f.get(b"XSRF").and_then(|v| num(&v, "value")).is_some_and(|b| b as u32 & IMPOSTER != 0);
     let primitive = f.raw(b"XPRM").is_some();
+    // The seamless world (crate::relocate): a placed interior's references stand where
+    // its building does; the two doors of a doorway it joins are left out.
+    let (position, rotation) = match crate::relocate::of_ref(fid) {
+        Some(p) => (p.point(position), p.angles(rotation)),
+        None => (position, rotation),
+    };
+    let joined = crate::relocate::joined(fid);
+    let (flags, enable_parent) = if joined { (r.header.flags | ref_flags::INITIALLY_DISABLED, None) } else { (r.header.flags, enable_parent) };
     Some(Placement {
         form_id: fid,
         sig: r.header.sig,
-        flags: r.header.flags,
+        flags,
         base,
         position,
         rotation,

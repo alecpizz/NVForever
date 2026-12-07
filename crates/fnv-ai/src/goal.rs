@@ -404,6 +404,10 @@ pub fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// The navmesh space of a cell.
 pub fn space_of_cell(refs: &RefTable, cell: FormId) -> Space {
+    // A placed interior is in its worldspace (the seamless world, fnv_world::relocate).
+    if let Some(p) = fnv_world::relocate::of_cell(cell.0) {
+        return Space::World(p.world);
+    }
     match refs.world_of(cell) {
         Some(w) => Space::World(w.0),
         None => Space::Interior(cell.0),
@@ -414,7 +418,10 @@ pub fn space_of_cell(refs: &RefTable, cell: FormId) -> Space {
 pub fn cell_of_place(refs: &RefTable, place: &Place) -> Option<FormId> {
     match place.space {
         Space::Interior(c) => Some(FormId(c)),
-        Space::World(w) => refs.world_grid.get(&FormId(w))?.get(&fnv_world::cell_of(place.pos[0], place.pos[1])).copied(),
+        // In a placed interior's room: that interior (the seamless world).
+        Space::World(w) => fnv_world::relocate::cell_at(w, place.pos)
+            .map(FormId)
+            .or_else(|| refs.world_grid.get(&FormId(w))?.get(&fnv_world::cell_of(place.pos[0], place.pos[1])).copied()),
     }
 }
 

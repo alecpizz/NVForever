@@ -177,6 +177,8 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
+    // NVForever's seamless world: the doorway mask (bevy_pbr render/nvf_places.wesl).
+    @if(NVF_PLACES && !PREPASS_PIPELINE) bevy_pbr::render::nvf_places::nvf_place_mask(in.world_position.xyz, in.instance_index);
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     // The share of the pixel's samples the leaf covers: 1 at the cutoff and above, falling
     // to 0 within a pixel outside it.

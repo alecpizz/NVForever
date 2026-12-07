@@ -66,6 +66,8 @@ fn fragment(in: VertexOutput) -> MotionOutput {
 // fragment covers: all of them, but for an alpha-tested shape's soft edge (COVERAGE_MASK).
 fn test_fragment(in: VertexOutput) -> u32 {
     var mask = 0xffffffffu;
+    // NVForever's seamless world: the doorway mask (bevy_pbr render/nvf_places.wesl).
+    @if(NVF_PLACES) bevy_pbr::render::nvf_places::nvf_place_mask(in.world_position.xyz, in.instance_index);
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
     @if(MAY_DISCARD) let standard = standard_material(in.instance_index);
     @if(MAY_DISCARD) let surface = nif_surface(in.instance_index);

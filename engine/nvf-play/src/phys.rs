@@ -822,6 +822,11 @@ impl PhysState {
                 }
             }
         }
+        // The seamless world: the placed interiors' references load with the squares
+        // they stand in (fnv_world::relocate).
+        for (g, r) in fnv_world::relocate::grid_refs(d.lo, d.schema, world) {
+            self.persistent_by_grid.entry(g).or_default().push(r);
+        }
     }
 
     /// The cell the player stands in at `feet`.

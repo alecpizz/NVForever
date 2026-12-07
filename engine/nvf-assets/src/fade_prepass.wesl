@@ -17,12 +17,14 @@ import bevy_pbr::{
 
 @if(!COVERAGE_MASK) @fragment
 fn fragment(in: VertexOutput) {
+    @if(NVF_PLACES) bevy_pbr::render::nvf_places::nvf_place_mask(in.world_position.xyz, in.instance_index);
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
     prepass_sample_color_and_alpha_discard(in);
 }
 
 @if(COVERAGE_MASK) @fragment
 fn fragment(in: VertexOutput) -> @builtin(sample_mask) u32 {
+    @if(NVF_PLACES) bevy_pbr::render::nvf_places::nvf_place_mask(in.world_position.xyz, in.instance_index);
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
     let sampled = nvf_prepass_sample_color(in);
     @if(GRASS_SHARE) let share = saturate(sampled.color.a / max(sampled.alpha_cutoff, 0.01));

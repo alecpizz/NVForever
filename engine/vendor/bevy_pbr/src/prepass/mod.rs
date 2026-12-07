@@ -612,6 +612,26 @@ impl PrepassPipeline {
         if self.metadata_use_uniform_buffers {
             shader_defs.push("METADATA_USE_UNIFORM_BUFFERS".into());
         }
+        // NVForever's seamless world (render/nvf_places.wesl): a camera's prepass (a shadow
+        // view's key says its projection, a camera's none) discards what the main pass does,
+        // so it needs a fragment stage even depth-only.
+        let nvf_places = bevy_render::globals::nvf_places_on()
+            && !mesh_key.intersects(MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS);
+        if nvf_places {
+            shader_defs.push("NVF_PLACES".into());
+            // Depth only: the fragment writes nothing (prepass.wesl's own entry for it).
+            if !emulate_unclipped_depth
+                && !mesh_key.intersects(
+                    MeshPipelineKey::NORMAL_PREPASS
+                        | MeshPipelineKey::MOTION_VECTOR_PREPASS
+                        | MeshPipelineKey::DEFERRED_PREPASS,
+                )
+            {
+                shader_defs.push("NVF_PLACES_DEPTH_ONLY".into());
+            } else {
+                shader_defs.push("PREPASS_FRAGMENT".into());
+            }
+        }
         let bind_group = setup_morph_and_skinning_defs(
             &self.mesh_layouts,
             layout,
@@ -640,6 +660,7 @@ impl PrepassPipeline {
         // is enabled, the material uses alpha cutoff values and doesn't rely on the standard
         // prepass shader, or we are emulating unclipped depth in the fragment shader.
         let fragment_required = !targets.is_empty()
+            || nvf_places
             || emulate_unclipped_depth
             || (mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
                 && material_properties

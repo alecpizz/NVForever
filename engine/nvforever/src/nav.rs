@@ -81,6 +81,10 @@ pub struct NavState {
 
 pub(crate) fn space_of_cell(world: &WorldData, cell: u32) -> Option<Space> {
     let c = world.index.cells.get(&cell)?;
+    // A placed interior is in its worldspace (the seamless world, fnv_world::relocate).
+    if let Some(p) = fnv_world::relocate::of_cell(cell) {
+        return Some(Space::World(p.world));
+    }
     Some(match c.world {
         Some(w) => Space::World(w),
         None => Space::Interior(c.form_id),

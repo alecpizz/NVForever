@@ -203,6 +203,8 @@ fn depth_prepass_fragment(descriptor: &mut RenderPipelineDescriptor, shader: Han
     // The fade-only shader is depth-only; Bevy already handles its dither with colour
     // targets. NIF's motion variant also preserves its custom alpha and squeezed depth.
     let nif_motion = shader == NIF_PREPASS_SHADER && has("MOTION_VECTOR_PREPASS") && !has("NORMAL_PREPASS") && !has("DEFERRED_PREPASS");
+    // A fragment stage Bevy gave only for the seamless world's mask (bevy_pbr prepass
+    // `NVF_PLACES_DEPTH_ONLY`) has no PREPASS_FRAGMENT: this shader masks too and replaces it.
     if !has("PREPASS_PIPELINE") || (has("PREPASS_FRAGMENT") && !nif_motion) {
         return;
     }

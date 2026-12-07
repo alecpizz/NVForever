@@ -2092,10 +2092,12 @@ fn sync_sim(
     let Some(c) = &phys.player else { return };
     let cell = match phys.space {
         Space::Interior(id) => Some(id),
-        Space::Exterior => {
+        // In a placed interior's room the player is in that interior (the seamless
+        // world, fnv_world::relocate), though outdoors as physics and drawing go.
+        Space::Exterior => fnv_world::relocate::cell_at(phys.worldspace, c.feet).or_else(|| {
             let g = cell_of(c.feet[0], c.feet[1]);
             d.index.worldspaces.get(&phys.worldspace).and_then(|w| w.grid.get(&g)).copied()
-        }
+        }),
     };
     let now = (c.feet, cell, player.heading, player.pitch);
     if *last == Some(now) {

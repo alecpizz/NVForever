@@ -863,6 +863,8 @@ fn nif_fragment(
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_duv_dy = dpdy(in.uv);
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_uv_fw = length(fwidth(in.uv));
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
+    // NVForever's seamless world: the doorway mask (bevy_pbr render/nvf_places.wesl).
+    @if(NVF_PLACES) bevy_pbr::render::nvf_places::nvf_place_mask(in.world_position.xyz, in.instance_index);
     let surface = nif_surface(in.instance_index);
     // NifSurface::pipboy_screen: the picture's texture coordinates and their change across a
     // view pixel, taken here, before anything can discard (pipboy_picture).

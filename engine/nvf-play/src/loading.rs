@@ -534,6 +534,16 @@ fn begin_start(
     loading.picture_hold = Some(std::time::Instant::now());
 }
 
+/// The seamless world (`fnv_world::relocate`): a placed interior stands in its worldspace,
+/// so a travel into it (a load door the place did not join, a script's move to one of
+/// its markers) is a travel outdoors; the arrival is placed already.
+pub fn placed(t: Travel) -> Travel {
+    match t.interior.and_then(fnv_world::relocate::of_cell) {
+        Some(p) => Travel { world: Some(p.world), interior: None, ..t },
+        None => t,
+    }
+}
+
 /// A travel was asked for: bring the screen up and hold the game.
 #[allow(clippy::too_many_arguments)]
 fn begin(
@@ -547,6 +557,7 @@ fn begin(
     mut art: Art,
 ) {
     let Some(TravelRequest(travel)) = requests.read().last().copied() else { return };
+    let travel = placed(travel);
     if let Some(trip) = loading.trip.as_mut() {
         // Another travel under the screen that is up: it replaces the one waiting, or
         // goes out next frame.

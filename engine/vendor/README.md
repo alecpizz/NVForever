@@ -931,6 +931,19 @@ view-dependent factor once per fragment and reuses it across its direct lights.
 Skin, hair and transmissive shading use their own parameters through the
 shared diffuse BRDF and compute their dielectric transmission locally.
 
+The seamless world's doorway mask (2026-12-06, nvforever docs/design/seamless-world.md §5,
+branch `feat/seamless-world`, off unless `--seamless-world` places an interior), each part
+marked `NVForever's seamless world`:
+
+- `src/render/nvf_places.wesl` (new, registered in `src/lib.rs`): `nvf_place_mask`, the
+  discard every NVForever mesh fragment shader calls under the shader def `NVF_PLACES`; it
+  reads the globals' `nvf_places` (bevy_render) at binding 11 in the main pass and 1 in the
+  prepass (`src/prepass/bindings.wesl` `prepass_globals`).
+- `src/render/mesh.rs`: the shader def `NVF_PLACES` when `bevy_render::globals::nvf_places_on()`.
+- `src/prepass/mod.rs`: the same def for a camera's prepass (not a shadow view's), and a
+  fragment stage it then needs even depth-only (shader def `NVF_PLACES_DEPTH_ONLY`, an
+  entry in `src/prepass/prepass.wesl` that writes nothing).
+
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 Vendored 2026-11-18. The first (shadow caster candidates, for
@@ -1445,6 +1458,12 @@ top-level, and sum matching GPU measurements per frame. The recorder reserves
 1024 timestamp queries, emits `zz:frame_gpu_wall`, and collects pipeline statistics
 only with `NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` completes failed
 maps and range reads so their staging buffers can be retired.
+
+The seamless world's data (2026-12-06, see bevy_pbr's note): `src/globals.rs` adds
+`GlobalsUniform::nvf_places` (`NvfPlaces`: the camera's position and space, 16 rooms' boxes,
+32 doorways), filled from the main world's `NvfPlacesData` resource by an extract system and
+`prepare_globals_buffer`, and the start-time switch `NVF_PLACES_ON`; `src/globals.wesl`
+declares the struct. Without the resource the field holds "off" (no rooms).
 
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

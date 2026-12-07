@@ -3826,6 +3826,11 @@ impl SpecializedMeshPipeline for MeshPipeline {
             shader_defs.push("NVF_SKIN_ALBEDO".into());
         }
 
+        // NVForever's seamless world (render/nvf_places.wesl): the doorway mask.
+        if bevy_render::globals::nvf_places_on() {
+            shader_defs.push("NVF_PLACES".into());
+        }
+
         if self.binding_arrays_are_usable {
             shader_defs.push("MULTIPLE_LIGHT_PROBES_IN_ARRAY".into());
             shader_defs.push("MULTIPLE_LIGHTMAPS_IN_ARRAY".into());

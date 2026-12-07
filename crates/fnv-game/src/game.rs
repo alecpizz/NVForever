@@ -7469,13 +7469,28 @@ impl<'a> Game<'a> {
     pub fn cells_around(&self, cell: FormId) -> BTreeSet<FormId> {
         let mut out = BTreeSet::from([cell]);
         let placed = self.world.placed;
-        let Some(world) = placed.world_of(cell) else { return out };
+        // The seamless world (fnv_world::relocate): a placed interior stands in its
+        // worldspace at the square of its door, and is loaded with the squares round it.
+        let here = fnv_world::relocate::of_cell(cell.0);
+        let Some(world) = here.map(|p| FormId(p.world)).or_else(|| placed.world_of(cell)) else { return out };
         let Some(grid) = placed.world_grid.get(&world) else { return out };
-        let Some((&(x, y), _)) = grid.iter().find(|(_, &c)| c == cell) else { return out };
+        let square = match here {
+            Some(p) => Some(fnv_world::cell_of(p.to[0], p.to[1])),
+            None => grid.iter().find(|(_, &c)| c == cell).map(|(&g, _)| g),
+        };
+        let Some((x, y)) = square else { return out };
         for dx in -2..=2 {
             for dy in -2..=2 {
                 if let Some(&c) = grid.get(&(x + dx, y + dy)) {
                     out.insert(c);
+                }
+            }
+        }
+        if let Some(t) = fnv_world::relocate::table().filter(|t| t.world == world.0) {
+            for (&c, p) in &t.cells {
+                let (px, py) = fnv_world::cell_of(p.to[0], p.to[1]);
+                if (px - x).abs() <= 2 && (py - y).abs() <= 2 {
+                    out.insert(FormId(c));
                 }
             }
         }

@@ -253,6 +253,7 @@ mod bokeh;
 mod imagespace;
 mod imposters;
 mod sky;
+mod seamless_world;
 mod solid_cores;
 mod night_sky;
 mod start_times;
@@ -951,6 +952,12 @@ struct Args {
     /// default (see --no-npc-packages).
     #[arg(long, value_delimiter = ',')]
     npc_packages: Vec<String>,
+    /// NVForever's seamless world (docs/design/seamless-world.md): these interiors stand
+    /// where their buildings do in --world and are walked into through their doorways,
+    /// with no loading screen. Cell Editor IDs, `Cell@DoorFormID` to put one on the
+    /// outdoor door of its choice (hex), or `goodsprings` for Goodsprings' buildings.
+    #[arg(long, value_delimiter = ',')]
+    seamless_world: Vec<String>,
     /// With --play: NPCs do not live by their AI packages; they stand where they are
     /// placed, as without --play.
     #[arg(long, requires = "play", conflicts_with = "npc_packages")]
@@ -1866,6 +1873,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         }
         Err(e) => return fail(e),
     };
+    if !args.seamless_world.is_empty() {
+        seamless_world::install(world.lo, world.schema, world.index, world.world, &args.seamless_world);
+        let w = world.world;
+        world.set_world(w);
+    }
     pre_window.index = t0.elapsed().as_secs_f64();
     if let Some(s) = fos_start {
         if world.index.worldspaces.contains_key(&s.at) {
@@ -2411,6 +2423,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
     .add_plugins(night_sky::NightSkyPlugin)
+    .add_plugins(seamless_world::SeamlessWorldPlugin)
     .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, cloud_shadows::CloudShadowsPlugin, volumetric_clouds::VolumetricCloudsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), minimap_render::MinimapRenderPlugin))
     // The volumetric medium's light in the air (#3032 stage 3; off unless its row or its debug aid asks).
     .add_plugins((medium_air_grid::MediumAirPlugin, medium_air_light::AirLightPlugin))

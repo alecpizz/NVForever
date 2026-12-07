@@ -563,6 +563,11 @@ fn load_ref(
     if pos.is_none() {
         issues.note("reference without position (DATA)", || format!("{id}"));
     }
+    // The seamless world (fnv_world::relocate): a placed interior's references stand
+    // where its building does, in its own cell still.
+    let placed = fnv_world::relocate::of_ref(id.0);
+    let pos = pos.map(|p| placed.map_or(p, |pl| pl.point(p)));
+    let rot = rot.map(|r| placed.map_or(r, |pl| pl.angles(r)));
     let lock = first(&d, b"XLOC").map(|v| Lock {
         level: int(v, "level").unwrap_or(0) as u8,
         key: fid(v.get("key"), "XLOC key", issues),
@@ -573,7 +578,11 @@ fn load_ref(
             let door = fid(v.get("door"), "XTEL door", issues);
             let pr = v.get("pos_rot");
             match (door, vec3(pr.and_then(|p| p.get("position"))), vec3(pr.and_then(|p| p.get("rotation_radians")))) {
-                (Some(door), Some(pos), Some(rot)) => Some(Teleport { door, pos, rot, no_alarm: v.get("no_alarm").is_some_and(|a| a.as_str() == Some("True") || a.as_u64().is_some_and(|n| n != 0)) }),
+                (Some(door), Some(pos), Some(rot)) => {
+                    let (pos, z) = fnv_world::relocate::teleport(door.0, pos, rot[2]);
+                    let rot = [rot[0], rot[1], z];
+                    Some(Teleport { door, pos, rot, no_alarm: v.get("no_alarm").is_some_and(|a| a.as_str() == Some("True") || a.as_u64().is_some_and(|n| n != 0)) })
+                }
                 _ => {
                     issues.note("XTEL incomplete", || format!("{id}"));
                     None
@@ -589,6 +598,9 @@ fn load_ref(
             pop_in: v.get("flags").is_some_and(|f| has_flag(f, "Pop In")),
         })
     });
+    // Both doors of a doorway the seamless world joins are left out.
+    let joined = fnv_world::relocate::joined(id.0);
+    let enable_parent = if joined { None } else { enable_parent };
     Some(PlacedRef {
         id,
         sig: r.header.sig,
@@ -597,7 +609,7 @@ fn load_ref(
         cell: Some(cell),
         stored_in: Some(cell),
         plugin: pi as u8,
-        flags: r.header.flags,
+        flags: if joined { r.header.flags | 0x800 } else { r.header.flags },
         in_persistent_group,
         pos: pos.unwrap_or_default(),
         rot: rot.unwrap_or_default(),

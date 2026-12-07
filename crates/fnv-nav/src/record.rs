@@ -307,6 +307,14 @@ pub fn read_navm(lo: &LoadOrder, pi: usize, r: &Record) -> Result<NavMeshRecord,
             _ => m.issues.push(format!("unexpected subrecord {sig} ({} bytes)", d.len())),
         }
     }
+    // The seamless world (fnv_world::relocate): a placed interior's navmesh lies where its
+    // building stands. Its grid (NVGD) is in the interior's own axes and goes.
+    if let Some(p) = m.cell.and_then(fnv_world::relocate::of_cell) {
+        for v in &mut m.vertices {
+            *v = p.point(*v);
+        }
+        m.grid = None;
+    }
     Ok(m)
 }
 

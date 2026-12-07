@@ -11,6 +11,7 @@
 //! - [`index`]: which cells belong to which worldspace and which references to which cell
 //! - [`placed`]: a placed reference (REFR/ACHR/ACRE/...) and the base object it places
 //! - [`reach`]: references whose bounds reach into grid squares other than their own
+//! - [`relocate`]: interiors placed in a worldspace (the seamless world)
 //! - [`land`]: landscape heights, normals, vertex colours and texture layers
 //! - [`grass`]: grass types and the plants generated on a landscape's textures
 //! - [`lighting`]: interior cell lighting and light sources
@@ -37,6 +38,7 @@ pub mod loadscreen;
 pub mod placed;
 pub mod radio;
 pub mod reach;
+pub mod relocate;
 pub mod sky;
 pub mod transform;
 pub mod xrgd;

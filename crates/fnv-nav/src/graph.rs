@@ -331,7 +331,8 @@ pub fn door_teleport(lo: &LoadOrder, schema: &Schema, door: u32) -> Option<(u32,
     let pr = x.get("pos_rot")?;
     let pos = vec3(pr.get("position")?)?;
     let rot = vec3(pr.get("rotation_radians")?)?;
-    Some((to, pos, rot[2]))
+    let (pos, z) = fnv_world::relocate::teleport(to, pos, rot[2]);
+    Some((to, pos, z))
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -350,6 +351,11 @@ impl NavGraph {
     pub fn build(lo: &LoadOrder, schema: &Schema, ix: &WorldIndex, records: &NavRecords) -> NavGraph {
         let space_of = |cell: Option<u32>| -> Option<Space> {
             let c = ix.cells.get(&cell?)?;
+            // A placed interior's navmesh is part of its worldspace's (the seamless world,
+            // fnv_world::relocate).
+            if let Some(p) = fnv_world::relocate::of_cell(c.form_id) {
+                return Some(Space::World(p.world));
+            }
             Some(match c.world {
                 Some(w) => Space::World(w),
                 None => Space::Interior(c.form_id),

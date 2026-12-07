@@ -650,6 +650,8 @@ fn fragment(
         }
     }
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
+    // NVForever's seamless world: the doorway mask (bevy_pbr render/nvf_places.wesl).
+    @if(NVF_PLACES) bevy_pbr::render::nvf_places::nvf_place_mask(in.world_position.xyz, in.instance_index);
     // The layers' opacities, taken out of the attributes that carried them, which then
     // hold what the standard material expects: an opaque vertex colour and a tangent of
     // handedness +-1.

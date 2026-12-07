@@ -172,10 +172,20 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     return out;
 }
 
+// NVForever's seamless world, a depth-only prepass: the doorway mask and nothing written.
+@if(NVF_PLACES_DEPTH_ONLY && !PREPASS_FRAGMENT)
+@fragment
+fn fragment(in: VertexOutput) {
+    package::render::nvf_places::nvf_place_mask(in.world_position.xyz, in.instance_index);
+}
+
 @if(PREPASS_FRAGMENT)
 @fragment
 fn fragment(in: VertexOutput) -> FragmentOutput {
     var out: FragmentOutput;
+
+    // NVForever's seamless world: the doorway mask (render/nvf_places.wesl).
+@if(NVF_PLACES) package::render::nvf_places::nvf_place_mask(in.world_position.xyz, in.instance_index);
 
 @if(NORMAL_PREPASS)
     out.normal = vec4(in.world_normal * 0.5 + vec3(0.5), 1.0);

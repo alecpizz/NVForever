@@ -185,6 +185,8 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
+    // NVForever's seamless world: the doorway mask (bevy_pbr render/nvf_places.wesl).
+    @if(NVF_PLACES && !PREPASS_PIPELINE) bevy_pbr::render::nvf_places::nvf_place_mask(in.world_position.xyz, in.instance_index);
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     let cutoff = max(pbr_input.material.alpha_cutoff, 0.01);
     let alpha = pbr_input.material.base_color.a;

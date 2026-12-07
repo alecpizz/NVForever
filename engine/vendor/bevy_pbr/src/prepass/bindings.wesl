@@ -9,4 +9,8 @@ struct PreviousViewUniforms {
 
 @group(0) @binding(2) var<uniform> previous_view_uniforms: PreviousViewUniforms;
 
+// The prepass view bind group's globals (binding 1; the main pass's are mesh_view_bindings'
+// binding 11): NVForever's seamless world reads them (render/nvf_places.wesl).
+@group(0) @binding(1) var<uniform> prepass_globals: bevy_render::globals::Globals;
+
 // Material bindings will be in @group(2)
