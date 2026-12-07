@@ -61,6 +61,11 @@ they keep their load doors.
 - **Doors**: both doors of a joined doorway are left out (read as initially disabled, no
   enable parent): the doorway is open. A travel into a placed interior (a door not joined, a
   script's MoveTo to one of its markers) is a travel outdoors (`nvf_play::loading::placed`).
+- **NPCs through a doorway**: a joined door stays a way through in the nav graph (not
+  counted disabled), and a walker at its edge walks on onto the next leg instead of stopping,
+  facing the door and appearing at the far side (`fnv_nav::follow`, `residents.rs`)
+  [observed 2026-12-06: `--npc-travel` Sunny Smiles out of the saloon to the porch and back
+  in, seen through the doorway from the porch].
 - **AI**: a placed interior's space is its worldspace (`fnv_ai::goal::space_of_cell`, the nav
   graph, `nav::space_of_cell`); an actor walking in a placed room is in that interior
   (`cell_of_place`).
@@ -74,8 +79,6 @@ they keep their load doors.
   of the landscape (drawn and collided) inside each room.
 - Doors: joined doors are gone, not open; a door that swings (as the portal prototype did)
   is wanted.
-- NPCs do not follow through a joined doorway: the nav graph's door edges still teleport
-  through doors that are now left out.
 - Collision: the outdoor shell's walls still collide inside the room (and the room's walls
   outside it) where the two poke through each other; drawing is exclusive (§5), collision
   is not yet.

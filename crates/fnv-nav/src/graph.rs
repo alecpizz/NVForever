@@ -386,7 +386,9 @@ impl NavGraph {
         // Load doors and doors that open in place alike (#2405): one disabled as placed
         // is not there.
         let doors = g.door_refs();
-        g.disabled_doors = doors.into_iter().filter(|&d| !authored_enabled(lo, schema, d)).collect();
+        // A door the seamless world joined is left out as disabled, but its doorway is open
+        // (fnv_world::relocate): the way through stays.
+        g.disabled_doors = doors.into_iter().filter(|&d| !authored_enabled(lo, schema, d) && !fnv_world::relocate::joined(d)).collect();
         g.learn_obstacles(lo, schema, ix);
         g
     }

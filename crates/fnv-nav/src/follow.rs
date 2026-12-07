@@ -953,6 +953,14 @@ impl Walker {
                     }
                     return WalkEvent::WaitingForDoor(door);
                 }
+                // A doorway the seamless world opened (fnv_world::relocate): the far side is
+                // in the same space, a few steps on; it walks there, on the next leg.
+                Steer::Door(d) if fnv_world::relocate::joined(d.door) => {
+                    f.door_used();
+                    self.space = f.space().unwrap_or(self.space);
+                    self.tri = d.to;
+                    continue;
+                }
                 Steer::Door(d) => {
                     // It stops at the door and faces it (after this step's walk, on
                     // the next update) before it goes through.

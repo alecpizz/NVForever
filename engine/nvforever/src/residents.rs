@@ -726,6 +726,14 @@ impl Mover for PhysMover<'_> {
                     (WalkEvent::WaitingForDoor(door), [0.0, 0.0])
                 }
             }
+            // A doorway the seamless world opened (fnv_world::relocate): the far side is the
+            // same space, a few steps on; it walks on, with its body, onto the next leg.
+            Steer::Door(d) if fnv_world::relocate::joined(d.door) => {
+                f.door_used();
+                walker.space = f.space().unwrap_or(walker.space);
+                walker.tri = d.to;
+                (WalkEvent::Moved, [0.0, 0.0])
+            }
             // At a door into another space: it stops and turns to the door first.
             Steer::Door(d) if walker.face_door(&d, feet, dt) => (WalkEvent::Turned, [0.0, 0.0]),
             Steer::Door(d) => {
